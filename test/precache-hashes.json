@@ -1,0 +1,14 @@
+{
+  "cache": "tuner-v3",
+  "hashes": {
+    "app.js": "efa00de7e1054c0e6a0c533df558f0a9fcd2f488ae52d5ec1dca444e4d2db34c",
+    "icons/icon-192.png": "b0cf331e31c68ced8243c317cfcd5e83594d4a2a6229070a7f0c2d9befc56824",
+    "icons/icon-512.png": "fb03549ace3949fe34f8551dd3195195ef0a24300722f268de559af709092bd7",
+    "icons/maskable-192.png": "91b317155a07850a3bbe8f79c54bbdfa6d539f64e656f36410246b068812dd0a",
+    "icons/maskable-512.png": "32f764b205735ddded9b2820da6708bf05351c4395e24f42be07b68c1d6bdbb7",
+    "index.html": "83cb5240c7554bcb1576fe750e8e9b0be4a24eae1da16868b1be225166b5025a",
+    "manifest.webmanifest": "db01dd145681ef1a0ff84bdfaf6d18b175c88b3baab9464217f1854169ccf701",
+    "pitch.js": "4f7d237666ad351e0c9bde0fcaf942a4a0c03f3a61b7127010465727f1dd798f",
+    "style.css": "e8417686bb9ac95cfaeeb52a3b9e88587b04ea6269b2a84fe844f013e00e5dbf"
+  }
+}

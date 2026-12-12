@@ -1,6 +1,7 @@
 // Offline support: precache the app's own files, serve them cache-first.
-// Bump CACHE when any file changes so clients pick up the new version.
-const CACHE = 'tuner-v2';
+// Bump CACHE when any precached file changes so clients pick up the new
+// version, then run: node tools/precache-hashes.mjs (test/static.test.mjs checks).
+const CACHE = 'tuner-v3';
 const ASSETS = [
   './',
   './index.html',
@@ -29,7 +30,11 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) =>
+        // Other apps on the same origin (e.g. other GitHub Pages projects of
+        // the account) have their own caches: delete only this app's old ones.
+        Promise.all(keys.filter((k) => k.startsWith('tuner-') && k !== CACHE).map((k) => caches.delete(k))),
+      )
       .then(() => self.clients.claim()),
   );
 });

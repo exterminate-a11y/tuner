@@ -6,6 +6,7 @@ const HOLD_MS = 700; // keep showing the last reading this long after the sound 
 const MIN_FRAME_MS = 14; // analyse at most about 70 times a second
 const LOCK_RANGE_SEMITONES = 8; // a locked string still reads this far off
 const AUTO_RANGE = { minFreq: 60, maxFreq: 400 };
+const SWITCH_FRAMES = 2; // in auto mode, a different string must be heard this many frames in a row
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -27,7 +28,11 @@ let smoother = createSmoother();
 let rafId = 0;
 let lastFrame = 0;
 let lastHeard = 0;
+let shownIndex = null; // string on display while a note is held
+let pendingIndex = null; // auto mode: a different string heard ...
+let pendingCount = 0; // ... this many frames in a row
 let wakeLock = null;
+let wakeLockPending = false;
 
 // ---------------------------------------------------------------------------
 // String buttons
@@ -54,6 +59,9 @@ ui.auto.addEventListener('click', () => setLock(null));
 function setLock(index) {
   locked = index;
   smoother.reset();
+  shownIndex = null;
+  pendingIndex = null;
+  pendingCount = 0;
   stringButtons.forEach((b, i) => b.setAttribute('aria-pressed', String(i === locked)));
   ui.auto.setAttribute('aria-pressed', String(locked === null));
   if (locked !== null && !lastHeard) showTarget(locked);
@@ -74,14 +82,25 @@ function showTarget(index) {
   ui.stringLabel.textContent = `String ${s.number} · ${s.name}`;
 }
 
+// Cents text for the display. In tune is decided on the unrounded value; the
+// text is then made to agree with it: one decimal below 10 cents, an
+// out-of-tune value never shows as 3.0 or less, and beyond the scale it
+// reads "> +50" / "< −50".
+function centsText(cents, inTune) {
+  const sign = (v) => (v > 0 ? '+' : v < 0 ? '−' : '');
+  if (cents > DISPLAY_LIMIT_CENTS) return `> +${DISPLAY_LIMIT_CENTS} cents`;
+  if (cents < -DISPLAY_LIMIT_CENTS) return `< −${DISPLAY_LIMIT_CENTS} cents`;
+  let size = Math.abs(cents) < 10 ? Math.round(Math.abs(cents) * 10) / 10 : Math.round(Math.abs(cents));
+  if (!inTune) size = Math.max(size, IN_TUNE_CENTS + 0.1);
+  const digits = size < 10 ? 1 : 0;
+  return `${size === 0 ? '' : sign(cents)}${size.toFixed(digits)} cents`;
+}
+
 function showReading(index, cents) {
   showTarget(index);
-  const shown = Math.max(-DISPLAY_LIMIT_CENTS, Math.min(DISPLAY_LIMIT_CENTS, cents));
   const inTune = Math.abs(cents) <= IN_TUNE_CENTS;
-  // Decisions above use the unrounded value; rounding is for the text only.
-  const rounded = Math.round(shown);
-  const sign = rounded > 0 ? '+' : rounded < 0 ? '−' : '';
-  ui.cents.textContent = `${sign}${Math.abs(rounded)} cents`;
+  const shown = Math.max(-DISPLAY_LIMIT_CENTS, Math.min(DISPLAY_LIMIT_CENTS, cents));
+  ui.cents.textContent = centsText(cents, inTune);
   ui.needle.style.left = `${50 + (shown / DISPLAY_LIMIT_CENTS) * 50}%`;
   ui.hint.textContent = inTune ? '✓ In tune' : cents < 0 ? '▲ Tune up' : '▼ Tune down';
   ui.readout.classList.toggle('in-tune', inTune);
@@ -115,13 +134,38 @@ function frame(now) {
   const pitch = detectPitch(buf, ctx.sampleRate, range);
   if (pitch) {
     const { index, cents } = analyse(pitch.freq, locked);
+    if (locked === null && shownIndex !== null && index !== shownIndex) {
+      // A one-frame jump to another string is more likely a glitch in a
+      // fading note than a new string: wait for it to repeat.
+      pendingCount = index === pendingIndex ? pendingCount + 1 : 1;
+      pendingIndex = index;
+      if (pendingCount < SWITCH_FRAMES) {
+        holdOrIdle(now);
+        return;
+      }
+    }
+    pendingIndex = null;
+    pendingCount = 0;
     lastHeard = now;
+    shownIndex = index;
     showReading(index, smoother.update(cents, index, now));
-  } else if (lastHeard && now - lastHeard > HOLD_MS) {
-    lastHeard = 0;
-    smoother.reset();
-    showIdle('Play a string');
+  } else {
+    holdOrIdle(now);
   }
+}
+
+// No usable reading this frame: keep the last one for HOLD_MS, then go idle.
+function holdOrIdle(now) {
+  if (lastHeard && now - lastHeard > HOLD_MS) goIdle('Play a string');
+}
+
+function goIdle(hint) {
+  lastHeard = 0;
+  shownIndex = null;
+  pendingIndex = null;
+  pendingCount = 0;
+  smoother.reset();
+  showIdle(hint);
 }
 
 // Window of at least ~85 ms whatever the device sample rate (4096 at 48 kHz).
@@ -159,37 +203,39 @@ async function start() {
     return;
   }
   ui.start.disabled = true;
-  // Create the AudioContext inside the tap, before any await, so Android lets it run.
-  const ctx = new AudioCtx();
-  let stream;
+  let ctx = null;
+  let stream = null;
   try {
+    // Create the AudioContext inside the tap, before any await, so Android lets it run.
+    ctx = new AudioCtx();
     stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
       video: false,
     });
+    if (ctx.state === 'suspended') await ctx.resume();
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = windowSize(ctx.sampleRate);
+    ctx.createMediaStreamSource(stream).connect(analyser);
+    for (const track of stream.getAudioTracks()) {
+      track.addEventListener('ended', () => {
+        stop();
+        showMessage('The microphone was disconnected. Tap Start to try again.');
+      });
+    }
+    audio = { ctx, stream, analyser, buf: new Float32Array(analyser.fftSize) };
   } catch (err) {
-    ctx.close();
+    // Anything failing, before or after permission: undo what was set up.
+    if (stream) for (const track of stream.getTracks()) track.stop();
+    if (ctx) ctx.close().catch(() => {});
+    audio = null;
     ui.start.disabled = false;
     showMessage(micErrorText(err));
     return;
   }
-  if (ctx.state === 'suspended') await ctx.resume();
-  const analyser = ctx.createAnalyser();
-  analyser.fftSize = windowSize(ctx.sampleRate);
-  ctx.createMediaStreamSource(stream).connect(analyser);
-  for (const track of stream.getAudioTracks()) {
-    track.addEventListener('ended', () => {
-      stop();
-      showMessage('The microphone was disconnected. Tap Start to try again.');
-    });
-  }
-  audio = { ctx, stream, analyser, buf: new Float32Array(analyser.fftSize) };
-  smoother.reset();
-  lastHeard = 0;
   ui.start.disabled = false;
   ui.start.textContent = 'Stop';
   ui.start.classList.add('running');
-  showIdle('Play a string');
+  goIdle('Play a string');
   requestWakeLock();
   rafId = requestAnimationFrame(frame);
 }
@@ -198,14 +244,12 @@ function stop() {
   if (!audio) return;
   cancelAnimationFrame(rafId);
   for (const track of audio.stream.getTracks()) track.stop();
-  audio.ctx.close();
+  audio.ctx.close().catch(() => {});
   audio = null;
   releaseWakeLock();
   ui.start.textContent = 'Start';
   ui.start.classList.remove('running');
-  smoother.reset();
-  lastHeard = 0;
-  showIdle('Tap Start, then play a string');
+  goIdle('Tap Start, then play a string');
 }
 
 ui.start.addEventListener('click', () => (audio ? stop() : start()));
@@ -214,16 +258,25 @@ ui.start.addEventListener('click', () => (audio ? stop() : start()));
 // Keep the screen on while tuning (where the browser supports it).
 
 async function requestWakeLock() {
-  if (!('wakeLock' in navigator) || wakeLock || document.visibilityState !== 'visible') return;
+  if (!('wakeLock' in navigator) || wakeLock || wakeLockPending || document.visibilityState !== 'visible') return;
+  wakeLockPending = true;
+  let lock = null;
   try {
-    wakeLock = await navigator.wakeLock.request('screen');
-    wakeLock.addEventListener('release', () => {
-      wakeLock = null;
-    });
+    lock = await navigator.wakeLock.request('screen');
   } catch {
     // Refused (e.g. battery saver): the tuner still works, the screen may just dim.
-    wakeLock = null;
   }
+  wakeLockPending = false;
+  if (!lock) return;
+  // Stopped while the request was pending, or a lock is already held: let it go.
+  if (!audio || wakeLock) {
+    lock.release().catch(() => {});
+    return;
+  }
+  wakeLock = lock;
+  lock.addEventListener('release', () => {
+    if (wakeLock === lock) wakeLock = null;
+  });
 }
 
 function releaseWakeLock() {
@@ -234,7 +287,7 @@ function releaseWakeLock() {
 document.addEventListener('visibilitychange', () => {
   if (!audio || document.visibilityState !== 'visible') return;
   requestWakeLock();
-  if (audio.ctx.state === 'suspended') audio.ctx.resume();
+  if (audio.ctx.state === 'suspended') audio.ctx.resume().catch(() => {});
 });
 
 // ---------------------------------------------------------------------------

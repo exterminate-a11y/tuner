@@ -111,8 +111,8 @@ test('STRINGS is deeply frozen (Reflect.ownKeys walk)', () => {
 // ---------------------------------------------------------------------------
 // detectPitch accuracy matrix
 
-// Claims (pitch.js): the first dip avoids picking a multiple of the period
-// (no octave errors); the refinement gives sub-cent accuracy.
+// Claims (pitch.js, README): the first dip avoids picking a multiple of the period
+// (no octave errors); within 1 cent on the synthetic signals (README).
 test('detectPitch: every string, offset, spectrum, condition and rate is within 1 cent, right octave and right string', (t) => {
   let cases = 0;
   let worst = { err: 0 };

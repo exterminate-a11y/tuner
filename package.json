@@ -1,0 +1,10 @@
+{
+  "name": "tuner",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A small offline guitar tuner web app",
+  "scripts": {
+    "test": "node --test"
+  }
+}

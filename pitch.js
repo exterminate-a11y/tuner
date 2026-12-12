@@ -120,8 +120,8 @@ function checkSamples(name, v) {
 //    partials from dragging the period. Its clarity (1 - the dip depth) must
 //    be at least 0.7.
 // 2. The frequency of each partial is measured from the spectrum of the full
-//    window (FFT peak, then Goertzel polish), searching +-70 cents around
-//    n x the YIN estimate until one is found, then around the fitted model.
+//    window (FFT peak, then Goertzel polish): partials 1-6 within +-70 cents
+//    of n x the YIN estimate, higher ones around the model fitted so far.
 //    The YIN estimate itself is never reported: with no partial found, the
 //    result is null.
 // 3. Real strings are slightly inharmonic: partial n sits at
@@ -145,8 +145,10 @@ const FALLBACK_SLACK = 0.1; // with no dip below threshold, take the first dip t
 
 const MAX_PARTIALS = 12;
 const MAX_PARTIAL_HZ = 2500;
-const FIRST_SEARCH_CENTS = 70; // search window around n x the YIN estimate
-const NEXT_SEARCH_CENTS = 35; // search window around the fitted prediction
+const LOW_PARTIALS = 6; // partials searched around n x the YIN estimate ...
+const FIRST_SEARCH_CENTS = 70; // ... within this window
+const NEXT_SEARCH_CENTS = 35; // higher partials: window around the fitted prediction
+const ANCHOR_POWER = 0.05; // only partials within 13 dB of the strongest steer that prediction
 const MIN_PARTIAL_POWER = 1e-3; // partials 30 dB below the strongest are ignored
 const SUBHARMONIC_SHARE = 0.15; // see fitFundamental
 const B_MIN = -1e-4;
@@ -393,22 +395,11 @@ function fitFundamental(x, sampleRate, coarse) {
   const polishStep = (0.1 * sampleRate) / W;
   const topHz = Math.min(MAX_PARTIAL_HZ, 0.45 * sampleRate);
 
-  const parts = [];
-  for (let n = 1; n <= MAX_PARTIALS; n++) {
-    let predicted;
-    let cents;
-    if (parts.length === 0) {
-      predicted = n * coarse;
-      cents = FIRST_SEARCH_CENTS;
-    } else {
-      const { f1, B } = solveModel(parts);
-      predicted = (n * f1 * Math.sqrt(1 + B * n * n)) / Math.sqrt(1 + B);
-      cents = NEXT_SEARCH_CENTS;
-    }
+  // Finds the strongest spectral peak within +-cents of `predicted`, refined
+  // to a fraction of a bin; null if there is none inside the window.
+  const findPeak = (predicted, cents) => {
     const lo = predicted * Math.pow(2, -cents / 1200);
     const hi = predicted * Math.pow(2, cents / 1200);
-    if (hi > topHz) break;
-
     // Strongest local maximum of the spectrum in the window (+-1 bin).
     const kLo = Math.max(1, Math.floor(lo / binHz) - 1);
     const kHi = Math.min(half - 1, Math.ceil(hi / binHz) + 1);
@@ -416,7 +407,7 @@ function fitFundamental(x, sampleRate, coarse) {
     for (let j = kLo; j <= kHi; j++) {
       if (mag[j] >= mag[j - 1] && mag[j] >= mag[j + 1] && (k < 0 || mag[j] > mag[k])) k = j;
     }
-    if (k < 0) continue;
+    if (k < 0) return null;
     // Interpolate on log magnitude, then polish on the exact spectrum.
     const la = Math.log(mag[k - 1]);
     const lb = Math.log(mag[k]);
@@ -433,8 +424,29 @@ function fitFundamental(x, sampleRate, coarse) {
       if (!(d2 < 0)) break;
       f += Math.max(-polishStep, Math.min(polishStep, (0.5 * polishStep * (pa - pc)) / d2));
     }
-    if (f < lo || f > hi) continue;
-    parts.push({ n, f, power, w: power / (f * f) });
+    return f >= lo && f <= hi ? { f, power } : null;
+  };
+
+  // Low partials: each searched on its own around n x the YIN estimate, so a
+  // noise peak standing in for a weak partial cannot steer the others.
+  const parts = [];
+  for (let n = 1; n <= LOW_PARTIALS; n++) {
+    if (n * coarse * Math.pow(2, FIRST_SEARCH_CENTS / 1200) > topHz) break;
+    const peak = findPeak(n * coarse, FIRST_SEARCH_CENTS);
+    if (peak) parts.push({ n, f: peak.f, power: peak.power, w: peak.power / (peak.f * peak.f) });
+  }
+  // Upper partials: searched around the model fitted to the strong partials
+  // found so far, as inharmonicity moves them further from n x f.
+  const strong = () => {
+    const top = Math.max(...parts.map((p) => p.power));
+    return parts.filter((p) => p.power >= ANCHOR_POWER * top);
+  };
+  for (let n = LOW_PARTIALS + 1; n <= MAX_PARTIALS && parts.length > 0; n++) {
+    const { f1, B } = solveModel(strong());
+    const predicted = (n * f1 * Math.sqrt(1 + B * n * n)) / Math.sqrt(1 + B);
+    if (predicted * Math.pow(2, NEXT_SEARCH_CENTS / 1200) > topHz) break;
+    const peak = findPeak(predicted, NEXT_SEARCH_CENTS);
+    if (peak) parts.push({ n, f: peak.f, power: peak.power, w: peak.power / (peak.f * peak.f) });
   }
   if (parts.length === 0) return null;
   // If nearly all the power sits on every k-th partial, the true pitch is

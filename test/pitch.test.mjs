@@ -166,13 +166,13 @@ const BRIGHT = {
   invSqrt16: Array.from({ length: 16 }, (_, i) => 1 / Math.sqrt(i + 1)), // 1/sqrt(n), 16 partials
   invPow03x16: Array.from({ length: 16 }, (_, i) => 1 / Math.pow(i + 1, 0.3)), // 1/n^0.3, 16 partials
 };
-const INHARMONICITY = [1e-4, 2e-4, 3e-4];
+const INHARMONICITY = [0, 1e-4, 2e-4, 3e-4];
 const HIGH_PASS = [0, 300, 500]; // 0 = none; else a 2nd-order high-pass at that many Hz
-const INHARMONIC_OFFSETS = [0, 20, -45];
+const INHARMONIC_OFFSETS = [0, 5, -5, 20, -20, 45, -45];
 
 // The tuner reads the fundamental (partial 1) of an inharmonic string, even
 // with bright spectra and a fundamental weakened by a high-pass.
-test('detectPitch: inharmonic strings (B up to 3e-4), bright spectra and high-passed fundamentals read partial 1 within 1 cent', (t) => {
+test('detectPitch: inharmonic strings (B from 0 to 3e-4), bright spectra and high-passed fundamentals read partial 1 within 1 cent', (t) => {
   let cases = 0;
   let worst = { err: 0 };
   const failures = [];

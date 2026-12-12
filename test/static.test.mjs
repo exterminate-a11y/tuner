@@ -50,6 +50,12 @@ test('the service worker precaches every file the page, scripts and manifest use
   for (const f of precached) if (f) assert.ok(existsSync(new URL(f, root)), `${f} exists`);
 });
 
+test('the service worker precaches from the network, bypassing the HTTP cache', () => {
+  assert.match(sw, /cache\.addAll\(ASSETS\.map\(\(u\) => new Request\(u, \{ cache: 'reload' \}\)\)\)/);
+  assert.doesNotMatch(sw, /addAll\(ASSETS\)/);
+  assert.match(sw, /const CACHE = 'tuner-v\d+';/);
+});
+
 test('icons are PNGs of the size the manifest says', () => {
   for (const icon of manifest.icons) {
     const buf = readFileSync(new URL(icon.src, root));

@@ -1,6 +1,6 @@
 // Offline support: precache the app's own files, serve them cache-first.
 // Bump CACHE when any file changes so clients pick up the new version.
-const CACHE = 'tuner-v1';
+const CACHE = 'tuner-v2';
 const ASSETS = [
   './',
   './index.html',
@@ -18,7 +18,9 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE)
-      .then((cache) => cache.addAll(ASSETS))
+      // cache: 'reload' skips the browser's HTTP cache, so an update fetches
+      // fresh copies of the files instead of stale HTTP-cached ones.
+      .then((cache) => cache.addAll(ASSETS.map((u) => new Request(u, { cache: 'reload' }))))
       .then(() => self.skipWaiting()),
   );
 });

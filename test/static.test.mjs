@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 
 const root = new URL('../', import.meta.url);
 const read = (path) => readFileSync(new URL(path, root), 'utf8');
@@ -54,6 +55,35 @@ test('the service worker precaches from the network, bypassing the HTTP cache', 
   assert.match(sw, /cache\.addAll\(ASSETS\.map\(\(u\) => new Request\(u, \{ cache: 'reload' \}\)\)\)/);
   assert.doesNotMatch(sw, /addAll\(ASSETS\)/);
   assert.match(sw, /const CACHE = 'tuner-v\d+';/);
+});
+
+// Every GitHub Pages project of an account shares one origin, so the
+// service worker must only delete its own old caches.
+test('the service worker deletes only its own old caches', () => {
+  assert.match(sw, /keys\.filter\(\(k\) => k\.startsWith\('tuner-'\) && k !== CACHE\)/);
+  assert.match(sw, /const CACHE = 'tuner-v\d+';/);
+});
+
+test('the manifest id is the app path, not the origin root', () => {
+  assert.equal(manifest.id, '/tuner/');
+});
+
+// A changed precached file needs a new CACHE name, or installed copies keep
+// the old file. test/precache-hashes.json records the hashes for the current
+// CACHE; tools/precache-hashes.mjs rewrites it (and refuses without a bump).
+test('no precached file changed without a CACHE bump', () => {
+  const record = JSON.parse(read('test/precache-hashes.json'));
+  const cache = sw.match(/^const CACHE = '([^']+)';$/m)[1];
+  const files = [...new Set(precached.map((f) => f || 'index.html'))].sort();
+  assert.deepEqual(Object.keys(record.hashes), files, 'the record lists exactly the precached files');
+  const changed = files.filter(
+    (f) => createHash('sha256').update(readFileSync(new URL(f, root))).digest('hex') !== record.hashes[f],
+  );
+  if (record.cache === cache) {
+    assert.deepEqual(changed, [], `changed without a CACHE bump (sw.js still '${cache}'); bump it, then run node tools/precache-hashes.mjs`);
+  } else {
+    assert.fail(`CACHE is '${cache}' but the record is for '${record.cache}': run node tools/precache-hashes.mjs`);
+  }
 });
 
 test('icons are PNGs of the size the manifest says', () => {

@@ -2,7 +2,7 @@
   "name": "Guitar Tuner",
   "short_name": "Tuner",
   "description": "A simple guitar tuner for standard tuning.",
-  "id": "./",
+  "id": "/tuner/",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

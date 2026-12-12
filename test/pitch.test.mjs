@@ -235,7 +235,8 @@ test('detectPitch: a low-SNR tail (0 and 3 dB) gives null or the same string, ne
               continue;
             }
             readings++;
-            if (analyse(r.freq).index !== i) wrong.push(`${rate} ${snrDb}dB ${spectrum} ${STRINGS[i].name}: ${r.freq.toFixed(1)} Hz`);
+            const a = analyse(r.freq); // null (no string) is an acceptable outcome
+            if (a !== null && a.index !== i) wrong.push(`${rate} ${snrDb}dB ${spectrum} ${STRINGS[i].name}: ${r.freq.toFixed(1)} Hz`);
           }
         }
       }
@@ -340,19 +341,28 @@ test('detectPitch: plain arrays give the same answer as Float32Array', () => {
 // ---------------------------------------------------------------------------
 // analyse
 
-// Claim (pitch.js): without a lock the target is the nearest string in cents;
-// with a lock it is that string however far off. Checked over 30-700 Hz in
-// 1-cent steps against every string.
-test('analyse: auto picks the nearest string in cents; a lock always targets the locked string', () => {
+// Claim (pitch.js): without a lock the target is the nearest string in cents,
+// or null when that is more than a semitone (100 cents) away; with a lock it
+// is that string however far off. Checked over 30-700 Hz in 1-cent steps
+// against every string.
+test('analyse: auto picks the nearest string within a semitone, else null; a lock always targets the locked string', () => {
   let n = 0;
+  let nulls = 0;
   for (let c = 0; ; c++) {
     const f = 30 * Math.pow(2, c / 1200);
     if (f > 700) break;
     n++;
     const auto = analyse(f);
     const dists = STRINGS.map((s) => Math.abs(cents(f, s.freq)));
-    assert.equal(dists[auto.index], Math.min(...dists), `${f} Hz`);
-    assert.ok(Math.abs(auto.cents - cents(f, STRINGS[auto.index].freq)) < 1e-9);
+    const nearest = Math.min(...dists);
+    if (nearest > 100) {
+      assert.equal(auto, null, `${f} Hz is ${nearest} cents from any string`);
+      nulls++;
+    } else {
+      assert.ok(auto, `${f} Hz is ${nearest} cents from a string`);
+      assert.equal(dists[auto.index], nearest, `${f} Hz`);
+      assert.ok(Math.abs(auto.cents - cents(f, STRINGS[auto.index].freq)) < 1e-9);
+    }
     for (let i = 0; i < STRINGS.length; i++) {
       const locked = analyse(f, i);
       assert.equal(locked.index, i);
@@ -360,6 +370,27 @@ test('analyse: auto picks the nearest string in cents; a lock always targets the
     }
   }
   assert.ok(n > 5000);
+  assert.ok(nulls > 0 && nulls < n);
+});
+
+// Mains hum (50/60 Hz and harmonics) with no string played must not show as
+// a note in auto mode, while a string a semitone flat still reads.
+test('auto mode: hum at 50, 60, 100 and 120 Hz gives no reading; E2 at -95 cents still reads', () => {
+  for (const rate of RATES) {
+    for (const hum of [50, 60, 100, 120]) {
+      for (const amps of [SPECTRA.pure, [1, 0.5, 0.3]]) {
+        const r = detectPitch(tone(hum, rate, { amps, seed: hum }), rate, { minFreq: 45, maxFreq: 400 });
+        const a = r && analyse(r.freq);
+        assert.equal(a ?? null, null, `${hum} Hz hum at ${rate} read as ${r && r.freq}`);
+      }
+    }
+    for (const offset of [-95, 95]) {
+      const freq = STRINGS[0].freq * Math.pow(2, offset / 1200);
+      const r = detectPitch(tone(freq, rate, { amps: SPECTRA.harmonics, seed: 3 }), rate, { minFreq: 70, maxFreq: 400 });
+      const a = r && analyse(r.freq);
+      assert.ok(a && a.index === 0 && Math.abs(a.cents - offset) <= 1, `E2 ${offset}c at ${rate}`);
+    }
+  }
 });
 
 test('analyse: index 0 (low E) is a real lock, not "no lock"', () => {

@@ -8,13 +8,15 @@ Live at https://exterminate-a11y.github.io/tuner/
 
 ## Use
 
-1. Open the page in Chrome. To install it, use the menu › **Add to Home screen**.
+1. Open the page in Chrome. To install it, use the menu › **Install app** (or
+   **Add to Home screen**).
 2. Tap **Start** and allow the microphone.
 3. Play one string. The tuner shows the note, the string number and how many
    cents it is off. The needle turns green within ±3 cents; otherwise the arrow
    says which way to turn the peg (**▲ Tune up** when flat, **▼ Tune down** when
    sharp).
-4. By default it picks the nearest string. Tap a string button to lock onto
+4. By default it picks the nearest string; a sound more than a semitone from
+   every string (such as mains hum) is ignored. Tap a string button to lock onto
    that string (useful when a string is far off); tap it again or tap **Auto**
    to unlock.
 

@@ -44,6 +44,41 @@ for (const fps of [60, 120]) {
   });
 }
 
+// Claim (pitch.js): restarts when JUMP_FRAMES (2) readings in a row are more
+// than JUMP_RESET_CENTS (40) from the smoothed value, e.g. hum before a pluck.
+for (const fps of [60, 120]) {
+  test(`smoother at ${fps} fps: a jump of over 40 cents on the same string settles within 2 cents in 0.3 s`, () => {
+    for (const [from, to] of [
+      [-283, -1],
+      [-60, -1],
+      [45, 2],
+    ]) {
+      const s = createSmoother();
+      const dt = 1000 / fps;
+      let t = 0;
+      for (; t < 1000; t += dt) s.update(from, 0, t);
+      const jumpAt = t;
+      let settledAt = null;
+      for (; t < jumpAt + 1000; t += dt) {
+        const v = s.update(to, 0, t);
+        if (Math.abs(v - to) <= 2) settledAt ??= t;
+        else settledAt = null;
+      }
+      assert.ok(settledAt !== null && settledAt - jumpAt <= 300, `${from} -> ${to}: ${settledAt - jumpAt} ms`);
+    }
+  });
+}
+
+test('smoother: one stray reading far off does not move the needle', () => {
+  const s = createSmoother();
+  let t = 0;
+  for (; t < 1000; t += 16) s.update(1, 2, t);
+  const v = s.update(80, 2, t);
+  assert.ok(Math.abs(v - 1) < 0.5, `after the stray reading: ${v}`);
+  t += 16;
+  assert.ok(Math.abs(s.update(1, 2, t) - 1) < 0.5);
+});
+
 test('smoother: the first reading after creation is passed through unchanged', () => {
   assert.equal(createSmoother().update(-17.25, 0, 5), -17.25);
 });

@@ -1,0 +1,7 @@
+.DS_Store
+node_modules/
+.env
+.env.*
+# hub-managed, lead cannot edit
+.claude/settings.json
+CLAUDE.md

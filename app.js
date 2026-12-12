@@ -62,6 +62,12 @@ function setLock(index) {
   shownIndex = null;
   pendingIndex = null;
   pendingCount = 0;
+  // A far-off hint no longer applies once the target changes.
+  farSeen = 0;
+  if (ui.hint.classList.contains('far')) {
+    ui.hint.classList.remove('far');
+    ui.hint.textContent = 'Play a string';
+  }
   stringButtons.forEach((b, i) => b.setAttribute('aria-pressed', String(i === locked)));
   ui.auto.setAttribute('aria-pressed', String(locked === null));
   if (!lastHeard) {
@@ -108,6 +114,7 @@ function showReading(index, cents) {
   const shown = Math.max(-DISPLAY_LIMIT_CENTS, Math.min(DISPLAY_LIMIT_CENTS, cents));
   ui.cents.textContent = centsText(cents, inTune);
   ui.needle.style.left = `${50 + (shown / DISPLAY_LIMIT_CENTS) * 50}%`;
+  ui.hint.classList.remove('far');
   ui.hint.textContent = inTune ? '✓ In tune' : cents < 0 ? '▲ Tune up' : '▼ Tune down';
   ui.readout.classList.toggle('in-tune', inTune);
   ui.readout.classList.remove('idle');
@@ -171,8 +178,10 @@ function holdOrIdle(now) {
   if (lastHeard && now - lastHeard > HOLD_MS) goIdle('Play a string');
 }
 
-// While idle, says when a clear pitch is far from every string (muted text,
-// no note, needle or cents, so it cannot be mistaken for a reading).
+// While idle, says when a clear pitch is far from every string. The text is
+// muted and small, the needle is hidden and no cents are shown; the previous
+// note letter (if any) stays dimmed as in any idle state, so it does not look
+// like a reading.
 function showFarHint(far) {
   if (ui.hint.classList.contains('far') === far) return;
   ui.hint.classList.toggle('far', far);

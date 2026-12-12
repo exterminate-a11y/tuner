@@ -75,6 +75,42 @@ for (const fps of [60, 120]) {
   });
 }
 
+// Claim (pitch.js): a re-pluck at a new level jumps there. In the app the
+// analysis windows that straddle the pluck read values between the old and
+// new level, so the step arrives as a ramp: 2 or 3 intermediate readings, or
+// a ramp lasting one ~85 ms window. Both directions, every jump size.
+for (const fps of [60, 120]) {
+  test(`smoother at ${fps} fps: a re-pluck 40-80 cents away, through intermediate readings, settles within 2 cents in 0.25 s`, () => {
+    const dt = 1000 / fps;
+    const ramps = [2, 3, Math.round(85 / dt)];
+    const slow = [];
+    let worst = 0;
+    for (const jump of [40, 45, 50, 55, 60, 65, 80]) {
+      for (const sign of [1, -1]) {
+        for (const ramp of ramps) {
+          const from = -sign * (jump / 2) - 1;
+          const to = from + sign * jump;
+          const s = createSmoother();
+          let t = 0;
+          for (; t < 1000; t += dt) s.update(from, 1, t);
+          const pluckAt = t;
+          for (let i = 1; i <= ramp; i++, t += dt) s.update(from + ((to - from) * i) / (ramp + 1), 1, t);
+          let settledAt = null;
+          for (; t < pluckAt + 1500; t += dt) {
+            const v = s.update(to, 1, t);
+            if (Math.abs(v - to) <= 2) settledAt ??= t;
+            else settledAt = null;
+          }
+          const ms = settledAt === null ? Infinity : settledAt - pluckAt;
+          worst = Math.max(worst, ms);
+          if (!(ms <= 250)) slow.push(`${from} -> ${to} via ${ramp}: ${ms} ms`);
+        }
+      }
+    }
+    assert.deepEqual(slow, [], `worst ${worst} ms`);
+  });
+}
+
 // Claim (pitch.js): a burst of 2 stray readings does not move the needle.
 for (const fps of [60, 120]) {
   test(`smoother at ${fps} fps: a 2-frame burst of +45, +100 or +1200 cents moves the needle less than 2 cents`, () => {

@@ -497,15 +497,26 @@ export function analyse(freq, lockedIndex) {
 // Needle smoothing: median of the last few readings, then an exponential
 // smoother in cents whose time constant is in milliseconds, so it behaves the
 // same at 60 or 120 frames per second. It restarts when the target string
-// (key) changes, after a gap of more than GAP_RESET_MS between updates, or
-// when JUMP_FRAMES readings in a row are more than JUMP_RESET_CENTS from the
-// smoothed value (a new note, e.g. after hum; one stray reading is not
-// enough, the median absorbs it).
+// (key) changes or after a gap of more than GAP_RESET_MS between updates.
+// It jumps straight to a new level (a new note, e.g. a pluck after hum or a
+// re-pluck after a peg turn) when either
+//   - the readings of the last STABLE_MS or more all lie within STABLE_SPREAD
+//     cents of each other and their mean is more than STABLE_FAR cents from
+//     the smoothed value (it jumps to that mean), or
+//   - the MEDIAN is more than JUMP_RESET_CENTS from the smoothed value for
+//     JUMP_FRAMES updates in a row (the value is held while this is pending).
+// A burst of 2 stray readings is neither stable for STABLE_MS nor enough to
+// move the median of 5, so it does not move the needle; 5 Hz vibrato of up
+// to +-45 cents is never flat for STABLE_MS, so it never triggers a jump.
 
 const MEDIAN_SIZE = 5;
 const TIME_CONSTANT_MS = 70;
-const JUMP_RESET_CENTS = 40;
+const JUMP_RESET_CENTS = 50;
 const JUMP_FRAMES = 2;
+const STABLE_MS = 48; // about 50 ms: 3 frame intervals at 60 Hz, 6 at 120 Hz
+const STABLE_SPREAD = 6;
+const STABLE_FAR = 15;
+const HISTORY = 32; // readings kept for the stability check
 const GAP_RESET_MS = 250;
 
 export function createSmoother(options) {
@@ -514,7 +525,8 @@ export function createSmoother(options) {
   let lastTime = -1;
   let value = 0;
   let recent = [];
-  let far = 0; // readings in a row more than JUMP_RESET_CENTS from value
+  let far = 0; // updates in a row with the median more than JUMP_RESET_CENTS from value
+  let history = []; // recent [cents, timeMs] readings, oldest first
 
   function reset(options) {
     readOpts('options', options, {});
@@ -523,6 +535,7 @@ export function createSmoother(options) {
     value = 0;
     recent = [];
     far = 0;
+    history = [];
   }
 
   function update(cents, stringIndex, timeMs) {
@@ -532,22 +545,53 @@ export function createSmoother(options) {
     if (lastTime >= 0 && timeMs < lastTime) {
       throw new RangeError(`timeMs went backwards (${timeMs} < ${lastTime})`);
     }
-    far = lastTime >= 0 && Math.abs(cents - value) > JUMP_RESET_CENTS ? far + 1 : 0;
-    if (stringIndex !== key || lastTime < 0 || timeMs - lastTime > GAP_RESET_MS || far >= JUMP_FRAMES) {
+    if (stringIndex !== key || lastTime < 0 || timeMs - lastTime > GAP_RESET_MS) {
       far = 0;
       key = stringIndex;
       recent = [cents];
+      history = [[cents, timeMs]];
       value = cents;
       lastTime = timeMs;
       return value;
     }
     recent.push(cents);
     if (recent.length > MEDIAN_SIZE) recent.shift();
+    history.push([cents, timeMs]);
+    if (history.length > HISTORY) history.shift();
+
+    // The newest run of readings that agree within STABLE_SPREAD cents.
+    let lo = cents;
+    let hi = cents;
+    let sum = 0;
+    let count = 0;
+    let since = timeMs;
+    for (let i = history.length - 1; i >= 0; i--) {
+      const [c, t] = history[i];
+      if (Math.max(hi, c) - Math.min(lo, c) > STABLE_SPREAD) break;
+      lo = Math.min(lo, c);
+      hi = Math.max(hi, c);
+      sum += c;
+      count++;
+      since = t;
+    }
+    if (timeMs - since >= STABLE_MS && Math.abs(sum / count - value) > STABLE_FAR) {
+      value = sum / count;
+      recent = history.slice(-Math.min(MEDIAN_SIZE, count)).map(([c]) => c);
+      far = 0;
+      lastTime = timeMs;
+      return value;
+    }
+
     const sorted = recent.slice().sort((p, q) => p - q);
     const mid = sorted.length >> 1;
     const median = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-    const alpha = 1 - Math.exp(-(timeMs - lastTime) / TIME_CONSTANT_MS);
-    value += alpha * (median - value);
+    far = Math.abs(median - value) > JUMP_RESET_CENTS ? far + 1 : 0;
+    if (far >= JUMP_FRAMES) {
+      far = 0;
+      value = median;
+    } else if (far === 0) {
+      value += (1 - Math.exp(-(timeMs - lastTime) / TIME_CONSTANT_MS)) * (median - value);
+    } // else: a jump may be starting; hold the value until it is confirmed
     lastTime = timeMs;
     return value;
   }

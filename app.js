@@ -1,11 +1,10 @@
 import { STRINGS, detectPitch, analyse, createSmoother } from './pitch.js';
+import { AUTO_RANGE, LOCK_RANGE_SEMITONES } from './config.js';
 
 const IN_TUNE_CENTS = 3;
 const DISPLAY_LIMIT_CENTS = 50;
 const HOLD_MS = 700; // keep showing the last reading this long after the sound stops
 const MIN_FRAME_MS = 14; // analyse at most about 70 times a second
-const LOCK_RANGE_SEMITONES = 8; // a locked string still reads this far off
-const AUTO_RANGE = { minFreq: 70, maxFreq: 400 }; // above 50/60 Hz mains hum
 const SWITCH_FRAMES = 2; // in auto mode, a different string must be heard this many frames in a row
 
 const $ = (id) => document.getElementById(id);
@@ -28,6 +27,7 @@ let smoother = createSmoother();
 let rafId = 0;
 let lastFrame = 0;
 let lastHeard = 0;
+let farSeen = 0; // last time a clear pitch far from every string was heard (auto mode)
 let shownIndex = null; // string on display while a note is held
 let pendingIndex = null; // auto mode: a different string heard ...
 let pendingCount = 0; // ... this many frames in a row
@@ -62,6 +62,12 @@ function setLock(index) {
   shownIndex = null;
   pendingIndex = null;
   pendingCount = 0;
+  // A far-off hint no longer applies once the target changes.
+  farSeen = 0;
+  if (ui.hint.classList.contains('far')) {
+    ui.hint.classList.remove('far');
+    ui.hint.textContent = 'Play a string';
+  }
   stringButtons.forEach((b, i) => b.setAttribute('aria-pressed', String(i === locked)));
   ui.auto.setAttribute('aria-pressed', String(locked === null));
   if (!lastHeard) {
@@ -108,6 +114,7 @@ function showReading(index, cents) {
   const shown = Math.max(-DISPLAY_LIMIT_CENTS, Math.min(DISPLAY_LIMIT_CENTS, cents));
   ui.cents.textContent = centsText(cents, inTune);
   ui.needle.style.left = `${50 + (shown / DISPLAY_LIMIT_CENTS) * 50}%`;
+  ui.hint.classList.remove('far');
   ui.hint.textContent = inTune ? '✓ In tune' : cents < 0 ? '▲ Tune up' : '▼ Tune down';
   ui.readout.classList.toggle('in-tune', inTune);
   ui.readout.classList.remove('idle');
@@ -159,8 +166,11 @@ function frame(now) {
     shownIndex = index;
     showReading(index, smoother.update(cents, index, now));
   } else {
+    // A clear pitch that is no string in auto mode gets a hint, not a reading.
+    if (pitch && locked === null) farSeen = now;
     holdOrIdle(now);
   }
+  if (!lastHeard) showFarHint(farSeen > 0 && now - farSeen <= HOLD_MS);
 }
 
 // No usable reading this frame: keep the last one for HOLD_MS, then go idle.
@@ -168,8 +178,20 @@ function holdOrIdle(now) {
   if (lastHeard && now - lastHeard > HOLD_MS) goIdle('Play a string');
 }
 
+// While idle, says when a clear pitch is far from every string. The text is
+// muted and small, the needle is hidden and no cents are shown; the previous
+// note letter (if any) stays dimmed as in any idle state, so it does not look
+// like a reading.
+function showFarHint(far) {
+  if (ui.hint.classList.contains('far') === far) return;
+  ui.hint.classList.toggle('far', far);
+  ui.hint.textContent = far ? 'Far from any string — tap one to lock' : 'Play a string';
+}
+
 function goIdle(hint) {
   lastHeard = 0;
+  farSeen = 0;
+  ui.hint.classList.remove('far');
   shownIndex = null;
   pendingIndex = null;
   pendingCount = 0;

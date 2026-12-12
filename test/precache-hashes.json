@@ -1,14 +1,15 @@
 {
-  "cache": "tuner-v3",
+  "cache": "tuner-v5",
   "hashes": {
-    "app.js": "efa00de7e1054c0e6a0c533df558f0a9fcd2f488ae52d5ec1dca444e4d2db34c",
+    "app.js": "e1e1e1a7a99f9da71e5544d78e6911466ffc402dec9e22c37acc6566834602da",
+    "config.js": "e65dddf81a1bd1bf1920509308761cefe3e5b465cfdc12eb6e715fdd828c865c",
     "icons/icon-192.png": "b0cf331e31c68ced8243c317cfcd5e83594d4a2a6229070a7f0c2d9befc56824",
     "icons/icon-512.png": "fb03549ace3949fe34f8551dd3195195ef0a24300722f268de559af709092bd7",
     "icons/maskable-192.png": "91b317155a07850a3bbe8f79c54bbdfa6d539f64e656f36410246b068812dd0a",
     "icons/maskable-512.png": "32f764b205735ddded9b2820da6708bf05351c4395e24f42be07b68c1d6bdbb7",
     "index.html": "83cb5240c7554bcb1576fe750e8e9b0be4a24eae1da16868b1be225166b5025a",
     "manifest.webmanifest": "db01dd145681ef1a0ff84bdfaf6d18b175c88b3baab9464217f1854169ccf701",
-    "pitch.js": "4f7d237666ad351e0c9bde0fcaf942a4a0c03f3a61b7127010465727f1dd798f",
-    "style.css": "e8417686bb9ac95cfaeeb52a3b9e88587b04ea6269b2a84fe844f013e00e5dbf"
+    "pitch.js": "b6df143e6947be8dbfde0e14809dbf7ba7dd072e861f4cf0eeb33248855907e9",
+    "style.css": "44ab5cbe99d5079b8130730c6d10a4a3ce3f51fcdc2044dff9cd97413d9c9d35"
   }
 }

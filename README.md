@@ -16,7 +16,8 @@ Live at https://exterminate-a11y.github.io/tuner/
    says which way to turn the peg (**▲ Tune up** when flat, **▼ Tune down** when
    sharp).
 4. By default it picks the nearest string; a sound more than a semitone from
-   every string (such as mains hum) is ignored. Tap a string button to lock onto
+   every string is not shown as a reading. That covers 50/60 Hz mains hum
+   itself, but hum overtones that fall near a string may still show. Tap a string button to lock onto
    that string (useful when a string is far off); tap it again or tap **Auto**
    to unlock.
 

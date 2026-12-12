@@ -44,14 +44,17 @@ for (const fps of [60, 120]) {
   });
 }
 
-// Claim (pitch.js): restarts when JUMP_FRAMES (2) readings in a row are more
-// than JUMP_RESET_CENTS (40) from the smoothed value, e.g. hum before a pluck.
+// Claim (pitch.js): jumps to a new level when the median is more than
+// JUMP_RESET_CENTS (50) from the smoothed value for JUMP_FRAMES (2) updates in
+// a row, e.g. a pluck after hum or a re-pluck after a peg turn.
 for (const fps of [60, 120]) {
-  test(`smoother at ${fps} fps: a jump of over 40 cents on the same string settles within 2 cents in 0.3 s`, () => {
+  test(`smoother at ${fps} fps: a large jump on the same string settles within 2 cents in 0.3 s`, () => {
     for (const [from, to] of [
       [-283, -1],
       [-60, -1],
+      [-55, -2],
       [45, 2],
+      [-45, 0],
     ]) {
       const s = createSmoother();
       const dt = 1000 / fps;
@@ -65,6 +68,84 @@ for (const fps of [60, 120]) {
         else settledAt = null;
       }
       assert.ok(settledAt !== null && settledAt - jumpAt <= 300, `${from} -> ${to}: ${settledAt - jumpAt} ms`);
+      // Jumps over JUMP_RESET_CENTS snap to the new level once confirmed
+      // (value held while pending), well inside 0.1 s.
+      if (Math.abs(to - from) > 50) assert.ok(settledAt - jumpAt <= 100, `${from} -> ${to}: ${settledAt - jumpAt} ms`);
+    }
+  });
+}
+
+// Claim (pitch.js): a re-pluck at a new level jumps there. In the app the
+// analysis windows that straddle the pluck read values between the old and
+// new level, so the step arrives as a ramp: 2 or 3 intermediate readings, or
+// a ramp lasting one ~85 ms window. Both directions, every jump size.
+for (const fps of [60, 120]) {
+  test(`smoother at ${fps} fps: a re-pluck 40-80 cents away, through intermediate readings, settles within 2 cents in 0.25 s`, () => {
+    const dt = 1000 / fps;
+    const ramps = [2, 3, Math.round(85 / dt)];
+    const slow = [];
+    let worst = 0;
+    for (const jump of [40, 45, 50, 55, 60, 65, 80]) {
+      for (const sign of [1, -1]) {
+        for (const ramp of ramps) {
+          const from = -sign * (jump / 2) - 1;
+          const to = from + sign * jump;
+          const s = createSmoother();
+          let t = 0;
+          for (; t < 1000; t += dt) s.update(from, 1, t);
+          const pluckAt = t;
+          for (let i = 1; i <= ramp; i++, t += dt) s.update(from + ((to - from) * i) / (ramp + 1), 1, t);
+          let settledAt = null;
+          for (; t < pluckAt + 1500; t += dt) {
+            const v = s.update(to, 1, t);
+            if (Math.abs(v - to) <= 2) settledAt ??= t;
+            else settledAt = null;
+          }
+          const ms = settledAt === null ? Infinity : settledAt - pluckAt;
+          worst = Math.max(worst, ms);
+          if (!(ms <= 250)) slow.push(`${from} -> ${to} via ${ramp}: ${ms} ms`);
+        }
+      }
+    }
+    assert.deepEqual(slow, [], `worst ${worst} ms`);
+  });
+}
+
+// Claim (pitch.js): a burst of 2 stray readings does not move the needle.
+for (const fps of [60, 120]) {
+  test(`smoother at ${fps} fps: a 2-frame burst of +45, +100 or +1200 cents moves the needle less than 2 cents`, () => {
+    for (const burst of [45, 100, 1200]) {
+      const s = createSmoother();
+      const dt = 1000 / fps;
+      let t = 0;
+      for (; t < 1000; t += dt) s.update(0, 3, t);
+      let worst = 0;
+      for (let i = 0; i < 2; i++, t += dt) worst = Math.max(worst, Math.abs(s.update(burst, 3, t)));
+      for (let i = 0; i < 60; i++, t += dt) worst = Math.max(worst, Math.abs(s.update(0, 3, t)));
+      assert.ok(worst < 2, `+${burst}: needle reached ${worst}`);
+    }
+  });
+
+  // Claim (pitch.js): vibrato up to about +-45 cents never triggers a jump.
+  // A jump would show as a frame-to-frame step near the full swing and a
+  // peak near the vibrato depth; the smoothed needle stays well inside both.
+  test(`smoother at ${fps} fps: +-35 and +-45 cent vibrato at 5 Hz never jumps`, () => {
+    for (const depth of [35, 45]) {
+      const s = createSmoother();
+      const dt = 1000 / fps;
+      let prev = null;
+      let step = 0;
+      let peak = 0;
+      for (let t = 0; t < 3000; t += dt) {
+        const v = s.update(depth * Math.sin((2 * Math.PI * 5 * t) / 1000), 4, t);
+        if (t > 300) {
+          if (prev !== null) step = Math.max(step, Math.abs(v - prev));
+          peak = Math.max(peak, Math.abs(v));
+        }
+        prev = v;
+      }
+      assert.ok(step < 12, `+-${depth}: largest step ${step}`);
+      assert.ok(peak < depth * 0.6, `+-${depth}: peak ${peak}`);
     }
   });
 }

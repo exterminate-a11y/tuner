@@ -23,19 +23,31 @@ function gaussian(rand) {
   return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * rand());
 }
 
-// A tone with the given harmonic amplitudes, random phases, an optional
-// exponential decay (per second) and optional white noise at snrDb,
-// scaled to the given RMS.
-function tone(freq, sampleRate, { amps = [1], snrDb = null, decay = 0, seed = 1, rms = 0.2, length = 4096 } = {}) {
+// A plucked-string-like tone. Partial n has amplitude amps[n-1] and sits at
+// n * f0 * sqrt(1 + B n^2) (string inharmonicity), with f0 chosen so that
+// partial 1 is exactly at `freq`. Optional: a 2nd-order high-pass at `highPass`
+// Hz (a small phone mic losing the low end), random phases, an exponential
+// decay (per second) and white noise at snrDb. Scaled to the given RMS.
+function tone(
+  freq,
+  sampleRate,
+  { amps = [1], B = 0, highPass = 0, snrDb = null, decay = 0, seed = 1, rms = 0.2, length = 4096 } = {},
+) {
   const rand = prng(seed);
-  const phases = amps.map(() => rand() * 2 * Math.PI);
+  const partials = [];
+  amps.forEach((amp, i) => {
+    const n = i + 1;
+    const f = (freq * n * Math.sqrt(1 + B * n * n)) / Math.sqrt(1 + B);
+    if (f >= 0.45 * sampleRate) return;
+    const q = highPass ? (f / highPass) ** 2 : 0;
+    const a = highPass ? (amp * q) / Math.sqrt(1 + q * q) : amp;
+    partials.push({ f, a, phase: rand() * 2 * Math.PI });
+  });
   const clean = new Float64Array(length);
   let power = 0;
   for (let i = 0; i < length; i++) {
     let v = 0;
-    for (let h = 0; h < amps.length; h++) {
-      v += amps[h] * Math.sin((2 * Math.PI * freq * (h + 1) * i) / sampleRate + phases[h]);
-    }
+    for (const p of partials) v += p.a * Math.sin((2 * Math.PI * p.f * i) / sampleRate + p.phase);
     v *= Math.exp((-decay * i) / sampleRate);
     clean[i] = v;
     power += v * v;
@@ -147,6 +159,123 @@ test('detectPitch: every string, offset, spectrum, condition and rate is within 
   t.diagnostic(`${cases} cases, worst error ${worst.err.toFixed(3)} cents (${worst.label})`);
   assert.equal(cases, RATES.length * 4 * 2 * STRINGS.length * OFFSETS.length);
   assert.deepEqual(failures, []);
+});
+
+const BRIGHT = {
+  harmonics: SPECTRA.harmonics,
+  invSqrt16: Array.from({ length: 16 }, (_, i) => 1 / Math.sqrt(i + 1)), // 1/sqrt(n), 16 partials
+  invPow03x16: Array.from({ length: 16 }, (_, i) => 1 / Math.pow(i + 1, 0.3)), // 1/n^0.3, 16 partials
+};
+const INHARMONICITY = [1e-4, 2e-4, 3e-4];
+const HIGH_PASS = [0, 300, 500]; // 0 = none; else a 2nd-order high-pass at that many Hz
+const INHARMONIC_OFFSETS = [0, 20, -45];
+
+// The tuner reads the fundamental (partial 1) of an inharmonic string, even
+// with bright spectra and a fundamental weakened by a high-pass.
+test('detectPitch: inharmonic strings (B up to 3e-4), bright spectra and high-passed fundamentals read partial 1 within 1 cent', (t) => {
+  let cases = 0;
+  let worst = { err: 0 };
+  const failures = [];
+  const worstBy = {};
+  let seed = 5000;
+  for (const rate of RATES) {
+    for (const B of INHARMONICITY) {
+      for (const [spectrum, amps] of Object.entries(BRIGHT)) {
+        for (const highPass of HIGH_PASS) {
+          for (const [condition, cond] of Object.entries(CONDITIONS)) {
+            for (let i = 0; i < STRINGS.length; i++) {
+              for (const offset of INHARMONIC_OFFSETS) {
+                const freq = STRINGS[i].freq * Math.pow(2, offset / 1200);
+                const x = tone(freq, rate, { amps, B, highPass, ...cond, seed: seed++ });
+                const label = `${rate} B=${B} ${spectrum} hp${highPass} ${condition} ${STRINGS[i].name} ${offset}c`;
+                cases++;
+                const r = detectPitch(x, rate);
+                if (r === null) {
+                  failures.push(`${label}: null`);
+                  continue;
+                }
+                const err = cents(r.freq, freq);
+                const group = `B=${B} ${spectrum} hp${highPass}`;
+                if (!(Math.abs(err) <= Math.abs(worstBy[group] ?? 0))) worstBy[group] = err;
+                if (Math.abs(err) > Math.abs(worst.err)) worst = { err, label };
+                if (!(Math.abs(err) <= 1)) failures.push(`${label}: error ${err.toFixed(3)} cents`);
+                if (analyse(r.freq).index !== i) failures.push(`${label}: wrong string`);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  t.diagnostic(`${cases} cases, worst error ${worst.err.toFixed(3)} cents (${worst.label})`);
+  for (const [group, err] of Object.entries(worstBy)) t.diagnostic(`worst ${group}: ${err.toFixed(3)}`);
+  assert.equal(
+    cases,
+    RATES.length * INHARMONICITY.length * 3 * HIGH_PASS.length * 2 * STRINGS.length * INHARMONIC_OFFSETS.length,
+  );
+  assert.deepEqual(failures, []);
+});
+
+// A decaying, noisy tail must fade to nothing rather than jump to another
+// string (no sub-octave readings).
+test('detectPitch: a low-SNR tail (0 and 3 dB) gives null or the same string, never another string', (t) => {
+  let seed = 9000;
+  let readings = 0;
+  let nulls = 0;
+  const wrong = [];
+  for (const rate of RATES) {
+    for (const snrDb of [0, 3]) {
+      for (const [spectrum, amps] of Object.entries({ ...SPECTRA, ...BRIGHT })) {
+        for (let i = 0; i < STRINGS.length; i++) {
+          for (let k = 0; k < 4; k++) {
+            const x = tone(STRINGS[i].freq, rate, { amps, snrDb, decay: 6, seed: seed++, rms: 0.02 });
+            const r = detectPitch(x, rate);
+            if (r === null) {
+              nulls++;
+              continue;
+            }
+            readings++;
+            if (analyse(r.freq).index !== i) wrong.push(`${rate} ${snrDb}dB ${spectrum} ${STRINGS[i].name}: ${r.freq.toFixed(1)} Hz`);
+          }
+        }
+      }
+    }
+  }
+  t.diagnostic(`${readings} readings, ${nulls} nulls`);
+  assert.deepEqual(wrong, []);
+});
+
+// Claim (pitch.js): when nearly all the power is on every k-th partial of
+// YIN's estimate, the estimate is a sub-octave and nothing is reported. A tone
+// above maxFreq makes YIN land on 2x or 3x its period.
+test('detectPitch: a tone above the range is not reported as its sub-octave', () => {
+  const range = { minFreq: 60, maxFreq: 160 };
+  for (const rate of RATES) {
+    for (const [freq, k] of [
+      [300, 2],
+      [330, 2],
+      [440, 3],
+    ]) {
+      for (const amps of [SPECTRA.pure, SPECTRA.harmonics, BRIGHT.invSqrt16]) {
+        const r = detectPitch(tone(freq, rate, { amps, seed: freq + k }), rate, range);
+        assert.equal(r, null, `${freq} Hz at ${rate} read as ${r && r.freq}`);
+      }
+    }
+  }
+});
+
+// Sub-cent accuracy needs the ~85 ms window the app uses; the shortest
+// window only has to give the right string, with no octave error.
+test('detectPitch: the shortest accepted window still reads every string', () => {
+  for (const rate of RATES) {
+    const shortest = 2 * (Math.ceil(rate / 60) + 2);
+    assert.throws(() => detectPitch(new Float32Array(shortest - 1), rate), RangeError);
+    for (let i = 0; i < STRINGS.length; i++) {
+      const r = detectPitch(tone(STRINGS[i].freq, rate, { amps: SPECTRA.harmonics, seed: 40 + i, length: shortest }), rate);
+      assert.ok(r && analyse(r.freq).index === i, `${STRINGS[i].name} at ${rate}: ${r && r.freq}`);
+      assert.ok(Math.abs(cents(r.freq, STRINGS[i].freq)) < 50);
+    }
+  }
 });
 
 test('detectPitch: longer windows (8192 samples) also work', () => {

@@ -23,12 +23,16 @@ first visit the app also works offline.
 
 ## How it works
 
-`pitch.js` finds the pitch with YIN (cumulative mean normalised difference,
-absolute threshold, parabolic interpolation) over a window of about 85 ms, then
-refines the estimate with a harmonic-sum fit over the whole window. A median
-plus exponential smoother steadies the needle. On the synthetic test signals
-(every string, in tune and up to ±45 cents off, with harmonics, noise and a
-decaying envelope) the detected pitch is within 1 cent.
+`pitch.js` finds the period with YIN (cumulative mean normalised difference,
+absolute threshold, parabolic interpolation) on a low-passed copy of a window
+of about 85 ms. That settles the octave. It then measures each partial's
+frequency from the spectrum and fits the string's inharmonicity, so it reports
+the fundamental (partial 1) even when the upper partials run sharp or the
+fundamental itself is weak. A median plus exponential smoother steadies the
+needle. On the synthetic test signals (every string, in tune and up to ±45
+cents off, with harmonics, inharmonicity up to B = 3e-4, bright spectra, a
+high-passed fundamental, noise and a decaying envelope) the detected pitch is
+within 1 cent.
 
 ## Tests
 

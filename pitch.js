@@ -9,7 +9,9 @@
 //     (the options objects of createSmoother and reset take no keys yet)
 //
 // Every argument is validated; an invalid value throws a TypeError or
-// RangeError. Only null and undefined mean "not given".
+// RangeError. An error thrown by a caller-supplied getter or Proxy trap while
+// an options object is read propagates unchanged. Only null and undefined
+// mean "not given".
 
 const A4 = 440;
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -110,21 +112,45 @@ function checkSamples(name, v) {
 }
 
 // ---------------------------------------------------------------------------
-// Pitch detection (YIN with a parabolic-interpolated difference function)
+// Pitch detection
+//
+// 1. YIN (cumulative mean normalised difference, absolute threshold,
+//    parabolic interpolation) on a low-passed, decimated copy finds the
+//    period, which settles the octave. The low-pass keeps strong upper
+//    partials from dragging the period. Its clarity (1 - the dip depth) must
+//    be at least 0.7.
+// 2. The frequency of each partial is measured from the spectrum of the full
+//    window (FFT peak, then Goertzel polish), searching +-70 cents around
+//    n x the YIN estimate until one is found, then around the fitted model.
+//    The YIN estimate itself is never reported: with no partial found, the
+//    result is null.
+// 3. Real strings are slightly inharmonic: partial n sits at
+//    n * f0 * sqrt(1 + B n^2). A weighted least-squares fit of f0 and B to the
+//    measured partials gives the frequency of partial 1, the fundamental,
+//    even when the fundamental itself is weak.
 
 const MAX_SAMPLES = 65536;
 const MIN_SAMPLE_RATE = 8000;
 const MAX_SAMPLE_RATE = 384000;
 const FREQ_LIMIT_LOW = 20;
-const FREQ_LIMIT_HIGH = 2000; // at most MIN_SAMPLE_RATE / 4, so the half-rate YIN lag stays >= 2
+const FREQ_LIMIT_HIGH = 2000; // at most MIN_SAMPLE_RATE / 4, so YIN's shortest lag is >= 4 samples
 const DEFAULT_MIN_FREQ = 60;
 const DEFAULT_MAX_FREQ = 400;
 
-const HALF_RATE_FROM = 32000; // sample rates from here run YIN at half rate
 const RMS_GATE = 0.003; // below this the input counts as silence
+const YIN_RATE_PER_MAX_FREQ = 16; // YIN runs at about 16 x maxFreq (or the input rate if lower)
 const YIN_THRESHOLD = 0.15; // first dip below this is taken as the period
-const MAX_APERIODICITY = 0.35; // a best dip above this counts as unpitched
+const MAX_APERIODICITY = 0.3; // a best dip above this (clarity below 0.7) counts as unpitched
 const FALLBACK_SLACK = 0.1; // with no dip below threshold, take the first dip this close to the best
+
+const MAX_PARTIALS = 12;
+const MAX_PARTIAL_HZ = 2500;
+const FIRST_SEARCH_CENTS = 70; // search window around n x the YIN estimate
+const NEXT_SEARCH_CENTS = 35; // search window around the fitted prediction
+const MIN_PARTIAL_POWER = 1e-3; // partials 30 dB below the strongest are ignored
+const SUBHARMONIC_SHARE = 0.15; // see fitFundamental
+const B_MIN = -1e-4;
+const B_MAX = 2e-3;
 
 const DETECT_OPTS = {
   minFreq: (n, v) => checkNumber(n, v, FREQ_LIMIT_LOW, FREQ_LIMIT_HIGH),
@@ -159,24 +185,42 @@ export function detectPitch(samples, sampleRate, options) {
   }
   if (Math.sqrt(energy / W) < RMS_GATE) return null;
 
-  // The YIN stage only has to find the period to within a few cents (the
-  // refinement below does the rest), so at high sample rates it runs on a
-  // low-passed, half-rate copy, which is much cheaper.
-  const D = sampleRate >= HALF_RATE_FROM ? 2 : 1;
-  const yinRate = sampleRate / D;
-  const z = D === 1 ? x : new Float64Array(Math.floor(W / 2));
-  if (D === 2) {
-    for (let i = 0; i < z.length; i++) {
-      const prev = i > 0 ? x[2 * i - 1] : x[0];
-      z[i] = 0.25 * prev + 0.5 * x[2 * i] + 0.25 * x[2 * i + 1];
+  const D = Math.max(1, Math.floor(sampleRate / (YIN_RATE_PER_MAX_FREQ * maxFreq)));
+  const coarse = yin(D === 1 ? x : lowPassDecimate(x, D), sampleRate / D, minFreq, maxFreq);
+  if (coarse === null) return null;
+  const freq = fitFundamental(x, sampleRate, coarse.freq);
+  if (freq === null || freq < minFreq || freq > maxFreq) return null;
+  return { freq, clarity: coarse.clarity };
+}
+
+// Moving average of length 2D applied twice (zeros at multiples of
+// rate / 2D, so little aliasing), keeping every D-th sample.
+function lowPassDecimate(x, D) {
+  const L = 2 * D;
+  const smooth = (src) => {
+    const out = new Float64Array(src.length);
+    let acc = 0;
+    for (let i = 0; i < src.length; i++) {
+      acc += src[i];
+      if (i >= L) acc -= src[i - L];
+      out[i] = acc / Math.min(i + 1, L);
     }
-  }
+    return out;
+  };
+  const y = smooth(smooth(x));
+  const z = new Float64Array(Math.floor(x.length / D));
+  for (let i = 0; i < z.length; i++) z[i] = y[i * D];
+  return z;
+}
+
+function yin(z, rate, minFreq, maxFreq) {
   const Z = z.length;
-  const tauMin = Math.max(2, Math.floor(yinRate / maxFreq));
-  const tauMax = Math.ceil(yinRate / minFreq) + 1;
+  const tauMin = Math.max(2, Math.floor(rate / maxFreq));
+  const tauMax = Math.ceil(rate / minFreq) + 1;
+  const N = Z - tauMax;
+  if (N < 1) return null; // cannot happen with a validated window length
 
   // Difference function d(tau) = sum_{t<N} (z[t] - z[t+tau])^2 for tau = 0..tauMax.
-  const N = Z - tauMax;
   const sq = new Float64Array(Z + 1); // prefix sums of z^2
   for (let i = 0; i < Z; i++) sq[i + 1] = sq[i] + z[i] * z[i];
   const e0 = sq[N];
@@ -225,8 +269,8 @@ export function detectPitch(samples, sampleRate, options) {
   }
   if (cmnd[best] > MAX_APERIODICITY) return null;
 
-  // Refine on the raw difference function, which has no normalisation slope:
-  // move to its local minimum, then fit a parabola through three points.
+  // Parabolic interpolation on the raw difference function, which has no
+  // normalisation slope.
   let m = best;
   while (m - 1 >= 1 && d[m - 1] < d[m]) m--;
   while (m + 1 < tauMax && d[m + 1] < d[m]) m++;
@@ -237,64 +281,171 @@ export function detectPitch(samples, sampleRate, options) {
   const denom = a - 2 * b + c;
   const shift = denom > 0 ? (0.5 * (a - c)) / denom : 0;
   const period = m + Math.max(-0.5, Math.min(0.5, shift));
-  const freq = refineFreq(x, sampleRate, yinRate / period);
-  if (freq < minFreq || freq > maxFreq) return null;
-  return { freq, clarity: Math.max(0, Math.min(1, 1 - cmnd[best])) };
+  return { freq: rate / period, clarity: Math.max(0, Math.min(1, 1 - cmnd[best])) };
 }
 
-// YIN settles which octave the note is in, but a one-period lag is noisy on a
-// low, nearly pure tone. Refine by maximising the summed power of the first
-// few harmonics (Hann window, Goertzel) within a few cents of the YIN
-// estimate: the least-squares harmonic fit, which uses the whole window.
-const REFINE_HARMONICS = 5;
-const REFINE_SPAN_CENTS = 24;
-const REFINE_STEP_CENTS = 2;
-
-function harmonicPower(y, sampleRate, freq) {
-  const nyquist = sampleRate / 2;
-  let total = 0;
-  for (let h = 1; h <= REFINE_HARMONICS && h * freq < nyquist * 0.9; h++) {
-    const coeff = 2 * Math.cos((2 * Math.PI * h * freq) / sampleRate);
-    let s1 = 0;
-    let s2 = 0;
-    for (let t = 0; t < y.length; t++) {
-      const s0 = y[t] + coeff * s1 - s2;
-      s2 = s1;
-      s1 = s0;
+// In-place iterative radix-2 FFT of (re, im); length a power of two.
+function fft(re, im) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) {
+      let t = re[i];
+      re[i] = re[j];
+      re[j] = t;
+      t = im[i];
+      im[i] = im[j];
+      im[j] = t;
     }
-    total += s1 * s1 + s2 * s2 - coeff * s1 * s2;
   }
-  return total;
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = (-2 * Math.PI) / len;
+    const wr = Math.cos(ang);
+    const wi = Math.sin(ang);
+    const half = len >> 1;
+    for (let i = 0; i < n; i += len) {
+      let cr = 1;
+      let ci = 0;
+      for (let k = 0; k < half; k++) {
+        const a = i + k;
+        const b = a + half;
+        const tr = re[b] * cr - im[b] * ci;
+        const ti = re[b] * ci + im[b] * cr;
+        re[b] = re[a] - tr;
+        im[b] = im[a] - ti;
+        re[a] += tr;
+        im[a] += ti;
+        const nr = cr * wr - ci * wi;
+        ci = cr * wi + ci * wr;
+        cr = nr;
+      }
+    }
+  }
 }
 
-// Peak of a parabola through (-step, a), (0, b), (step, c), as an offset.
-function parabolaPeak(a, b, c, step) {
-  const denom = a - 2 * b + c;
-  if (!(denom < 0)) return 0;
-  return Math.max(-step, Math.min(step, (0.5 * step * (a - c)) / denom));
+// Power of the windowed signal y at frequency f (Goertzel).
+function powerAt(y, sampleRate, f) {
+  const coeff = 2 * Math.cos((2 * Math.PI * f) / sampleRate);
+  let s1 = 0;
+  let s2 = 0;
+  for (let t = 0; t < y.length; t++) {
+    const s0 = y[t] + coeff * s1 - s2;
+    s2 = s1;
+    s1 = s0;
+  }
+  return s1 * s1 + s2 * s2 - coeff * s1 * s2;
 }
 
-function refineFreq(x, sampleRate, coarse) {
-  const n = x.length;
-  const y = new Float64Array(n);
-  for (let t = 0; t < n; t++) y[t] = x[t] * (0.5 - 0.5 * Math.cos((2 * Math.PI * t) / (n - 1)));
-  const at = (cents) => harmonicPower(y, sampleRate, coarse * Math.pow(2, cents / 1200));
-
-  const steps = REFINE_SPAN_CENTS / REFINE_STEP_CENTS;
-  const grid = [];
-  let bestI = 0;
-  for (let i = -steps; i <= steps; i++) {
-    const p = at(i * REFINE_STEP_CENTS);
-    grid.push(p);
-    if (p > grid[bestI]) bestI = grid.length - 1;
+// Weighted least squares of f_n^2 = p n^2 + q n^4 (that is, p = f0^2 and
+// q = f0^2 B); weights are partial power / f_n^2. B is kept in [B_MIN, B_MAX].
+// Returns partial 1's frequency, f0 * sqrt(1 + B).
+function solveModel(parts) {
+  if (parts.length === 1) return { f1: parts[0].f / parts[0].n, B: 0 };
+  let saa = 0;
+  let sab = 0;
+  let sbb = 0;
+  let say = 0;
+  let sby = 0;
+  for (const { n, f, w } of parts) {
+    const a = n * n;
+    const b = a * a;
+    const y = f * f;
+    saa += w * a * a;
+    sab += w * a * b;
+    sbb += w * b * b;
+    say += w * a * y;
+    sby += w * b * y;
   }
-  if (bestI === 0 || bestI === grid.length - 1) return coarse; // no peak inside the span
-  let cents = (bestI - steps) * REFINE_STEP_CENTS;
-  cents += parabolaPeak(grid[bestI - 1], grid[bestI], grid[bestI + 1], REFINE_STEP_CENTS);
-  // Second, finer pass around the first estimate.
-  const fine = REFINE_STEP_CENTS / 4;
-  cents += parabolaPeak(at(cents - fine), at(cents), at(cents + fine), fine);
-  return coarse * Math.pow(2, cents / 1200);
+  const det = saa * sbb - sab * sab;
+  let p = (say * sbb - sby * sab) / det;
+  let B = (saa * sby - sab * say) / det / p;
+  if (!(Number.isFinite(B) && B >= B_MIN && B <= B_MAX)) {
+    B = Number.isFinite(B) ? Math.max(B_MIN, Math.min(B_MAX, B)) : 0;
+    let num = 0;
+    let den = 0;
+    for (const { n, f, w } of parts) {
+      const m = n * n * (1 + B * n * n);
+      num += w * f * f * m;
+      den += w * m * m;
+    }
+    p = num / den;
+  }
+  return { f1: Math.sqrt(p * (1 + B)), B };
+}
+
+function fitFundamental(x, sampleRate, coarse) {
+  const W = x.length;
+  const y = new Float64Array(W); // Hann-windowed signal
+  for (let t = 0; t < W; t++) y[t] = x[t] * (0.5 - 0.5 * Math.cos((2 * Math.PI * t) / (W - 1)));
+
+  let size = 1;
+  while (size < 2 * W) size <<= 1; // zero-pad to at least 2x for finer bins
+  const re = new Float64Array(size);
+  const im = new Float64Array(size);
+  re.set(y);
+  fft(re, im);
+  const half = size >> 1;
+  const mag = new Float64Array(half + 1);
+  for (let k = 0; k <= half; k++) mag[k] = re[k] * re[k] + im[k] * im[k] + 1e-300;
+  const binHz = sampleRate / size;
+  const polishStep = (0.1 * sampleRate) / W;
+  const topHz = Math.min(MAX_PARTIAL_HZ, 0.45 * sampleRate);
+
+  const parts = [];
+  for (let n = 1; n <= MAX_PARTIALS; n++) {
+    let predicted;
+    let cents;
+    if (parts.length === 0) {
+      predicted = n * coarse;
+      cents = FIRST_SEARCH_CENTS;
+    } else {
+      const { f1, B } = solveModel(parts);
+      predicted = (n * f1 * Math.sqrt(1 + B * n * n)) / Math.sqrt(1 + B);
+      cents = NEXT_SEARCH_CENTS;
+    }
+    const lo = predicted * Math.pow(2, -cents / 1200);
+    const hi = predicted * Math.pow(2, cents / 1200);
+    if (hi > topHz) break;
+
+    // Strongest local maximum of the spectrum in the window (+-1 bin).
+    const kLo = Math.max(1, Math.floor(lo / binHz) - 1);
+    const kHi = Math.min(half - 1, Math.ceil(hi / binHz) + 1);
+    let k = -1;
+    for (let j = kLo; j <= kHi; j++) {
+      if (mag[j] >= mag[j - 1] && mag[j] >= mag[j + 1] && (k < 0 || mag[j] > mag[k])) k = j;
+    }
+    if (k < 0) continue;
+    // Interpolate on log magnitude, then polish on the exact spectrum.
+    const la = Math.log(mag[k - 1]);
+    const lb = Math.log(mag[k]);
+    const lc = Math.log(mag[k + 1]);
+    const den = la - 2 * lb + lc;
+    let f = (k + (den < 0 ? (0.5 * (la - lc)) / den : 0)) * binHz;
+    let power = 0;
+    for (let pass = 0; pass < 2; pass++) {
+      const pa = powerAt(y, sampleRate, f - polishStep);
+      const pb = powerAt(y, sampleRate, f);
+      const pc = powerAt(y, sampleRate, f + polishStep);
+      const d2 = pa - 2 * pb + pc;
+      power = pb;
+      if (!(d2 < 0)) break;
+      f += Math.max(-polishStep, Math.min(polishStep, (0.5 * polishStep * (pa - pc)) / d2));
+    }
+    if (f < lo || f > hi) continue;
+    parts.push({ n, f, power, w: power / (f * f) });
+  }
+  if (parts.length === 0) return null;
+  // If nearly all the power sits on every k-th partial, the true pitch is
+  // k times higher and YIN picked a sub-octave: report nothing.
+  const total = parts.reduce((sum, p) => sum + p.power, 0);
+  for (let k = 2; k <= 4; k++) {
+    const off = parts.reduce((sum, p) => sum + (p.n % k === 0 ? 0 : p.power), 0);
+    if (off < SUBHARMONIC_SHARE * total) return null;
+  }
+  const strongest = Math.max(...parts.map((p) => p.power));
+  return solveModel(parts.filter((p) => p.power >= MIN_PARTIAL_POWER * strongest)).f1;
 }
 
 // ---------------------------------------------------------------------------

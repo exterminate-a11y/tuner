@@ -60,7 +60,11 @@ test('the service worker precaches from the network, bypassing the HTTP cache', 
 // Every GitHub Pages project of an account shares one origin, so the
 // service worker must only delete its own old caches.
 test('the service worker deletes only its own old caches', () => {
-  assert.match(sw, /keys\.filter\(\(k\) => k\.startsWith\('tuner-'\) && k !== CACHE\)/);
+  assert.match(sw, /keys\.filter\(\(k\) => \/\^tuner-v\\d\+\$\/\.test\(k\) && k !== CACHE\)/);
+  // The pattern matches this app's cache names and nothing else.
+  const own = new RegExp(sw.match(/keys\.filter\(\(k\) => \/(.+?)\/\.test\(k\)/)[1]);
+  for (const k of ['tuner-v1', 'tuner-v4', 'tuner-v123']) assert.ok(own.test(k), k);
+  for (const k of ['tuner-other', 'tuner-v1-extra', 'chorder-v1', 'tuner-', 'my-tuner-v1']) assert.ok(!own.test(k), k);
   assert.match(sw, /const CACHE = 'tuner-v\d+';/);
 });
 

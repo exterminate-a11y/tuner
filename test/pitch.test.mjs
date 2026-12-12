@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { STRINGS, detectPitch, analyse } from '../pitch.js';
+import { AUTO_RANGE, LOCK_RANGE_SEMITONES } from '../config.js';
 
 // ---------------------------------------------------------------------------
 // Deterministic synthetic signals
@@ -289,15 +290,15 @@ test('detectPitch: longer windows (8192 samples) also work', () => {
 
 test('detectPitch: a locked-mode range reads a string tuned several semitones off', () => {
   // Low E tuned down 4 semitones (C2, 65.4 Hz) and high E up 4 (G#4, 415.3 Hz),
-  // with the range the app uses when a string is locked (+-8 semitones).
+  // with the range the app uses when a string is locked (config.js).
   for (const [i, semis] of [
     [0, -4],
     [5, 4],
   ]) {
     const freq = STRINGS[i].freq * Math.pow(2, semis / 12);
     const range = {
-      minFreq: STRINGS[i].freq * Math.pow(2, -8 / 12),
-      maxFreq: STRINGS[i].freq * Math.pow(2, 8 / 12),
+      minFreq: STRINGS[i].freq * Math.pow(2, -LOCK_RANGE_SEMITONES / 12),
+      maxFreq: STRINGS[i].freq * Math.pow(2, LOCK_RANGE_SEMITONES / 12),
     };
     for (const rate of RATES) {
       const r = detectPitch(tone(freq, rate, { amps: SPECTRA.harmonics, ...CONDITIONS.pluck, seed: 7 }), rate, range);
@@ -375,18 +376,18 @@ test('analyse: auto picks the nearest string within a semitone, else null; a loc
 
 // Mains hum (50/60 Hz and harmonics) with no string played must not show as
 // a note in auto mode, while a string a semitone flat still reads.
-test('auto mode: hum at 50, 60, 100 and 120 Hz gives no reading; E2 at -95 cents still reads', () => {
+test('auto mode (app range): hum at 50, 60, 100 and 120 Hz gives no reading; E2 at -95 cents still reads', () => {
   for (const rate of RATES) {
     for (const hum of [50, 60, 100, 120]) {
       for (const amps of [SPECTRA.pure, [1, 0.5, 0.3]]) {
-        const r = detectPitch(tone(hum, rate, { amps, seed: hum }), rate, { minFreq: 45, maxFreq: 400 });
+        const r = detectPitch(tone(hum, rate, { amps, seed: hum }), rate, AUTO_RANGE);
         const a = r && analyse(r.freq);
         assert.equal(a ?? null, null, `${hum} Hz hum at ${rate} read as ${r && r.freq}`);
       }
     }
     for (const offset of [-95, 95]) {
       const freq = STRINGS[0].freq * Math.pow(2, offset / 1200);
-      const r = detectPitch(tone(freq, rate, { amps: SPECTRA.harmonics, seed: 3 }), rate, { minFreq: 70, maxFreq: 400 });
+      const r = detectPitch(tone(freq, rate, { amps: SPECTRA.harmonics, seed: 3 }), rate, AUTO_RANGE);
       const a = r && analyse(r.freq);
       assert.ok(a && a.index === 0 && Math.abs(a.cents - offset) <= 1, `E2 ${offset}c at ${rate}`);
     }

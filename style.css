@@ -121,6 +121,12 @@ body {
   min-height: 1.25em;
 }
 
+.hint.far {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: clamp(0.9rem, 4vmin, 1.2rem);
+}
+
 .in-tune .needle {
   background: var(--green);
 }

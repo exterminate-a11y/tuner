@@ -4,7 +4,7 @@
 // Public API:
 //   STRINGS                      standard tuning, low E first (deeply frozen)
 //   detectPitch(samples, sampleRate, options?) -> { freq, clarity } | null
-//   analyse(freq, lockedIndex?)  -> { index, cents }
+//   analyse(freq, lockedIndex?)  -> { index, cents } | null (auto mode, over a semitone off)
 //   createSmoother(options?)     -> { update(cents, key, timeMs), reset(options?) }
 //     (the options objects of createSmoother and reset take no keys yet)
 //
@@ -469,7 +469,12 @@ function centsBetween(freq, ref) {
 
 // Returns the target string index and the cents offset of freq from it.
 // With lockedIndex the target is that string, however far off freq is;
-// otherwise it is the string nearest to freq in cents.
+// otherwise it is the string nearest to freq in cents, and if that is more
+// than AUTO_MAX_CENTS (a semitone) away the result is null: in auto mode a
+// pitch between strings, such as 50/60 Hz mains hum or its harmonics, is not
+// a string being tuned.
+const AUTO_MAX_CENTS = 100;
+
 export function analyse(freq, lockedIndex) {
   checkNumber('freq', freq, Number.MIN_VALUE, Number.MAX_VALUE);
   if (lockedIndex != null) {
@@ -485,17 +490,22 @@ export function analyse(freq, lockedIndex) {
       cents = c;
     }
   }
-  return { index, cents };
+  return Math.abs(cents) <= AUTO_MAX_CENTS ? { index, cents } : null;
 }
 
 // ---------------------------------------------------------------------------
 // Needle smoothing: median of the last few readings, then an exponential
 // smoother in cents whose time constant is in milliseconds, so it behaves the
 // same at 60 or 120 frames per second. It restarts when the target string
-// (key) changes or after a gap of more than GAP_RESET_MS between updates.
+// (key) changes, after a gap of more than GAP_RESET_MS between updates, or
+// when JUMP_FRAMES readings in a row are more than JUMP_RESET_CENTS from the
+// smoothed value (a new note, e.g. after hum; one stray reading is not
+// enough, the median absorbs it).
 
 const MEDIAN_SIZE = 5;
 const TIME_CONSTANT_MS = 70;
+const JUMP_RESET_CENTS = 40;
+const JUMP_FRAMES = 2;
 const GAP_RESET_MS = 250;
 
 export function createSmoother(options) {
@@ -504,6 +514,7 @@ export function createSmoother(options) {
   let lastTime = -1;
   let value = 0;
   let recent = [];
+  let far = 0; // readings in a row more than JUMP_RESET_CENTS from value
 
   function reset(options) {
     readOpts('options', options, {});
@@ -511,6 +522,7 @@ export function createSmoother(options) {
     lastTime = -1;
     value = 0;
     recent = [];
+    far = 0;
   }
 
   function update(cents, stringIndex, timeMs) {
@@ -520,7 +532,9 @@ export function createSmoother(options) {
     if (lastTime >= 0 && timeMs < lastTime) {
       throw new RangeError(`timeMs went backwards (${timeMs} < ${lastTime})`);
     }
-    if (stringIndex !== key || lastTime < 0 || timeMs - lastTime > GAP_RESET_MS) {
+    far = lastTime >= 0 && Math.abs(cents - value) > JUMP_RESET_CENTS ? far + 1 : 0;
+    if (stringIndex !== key || lastTime < 0 || timeMs - lastTime > GAP_RESET_MS || far >= JUMP_FRAMES) {
+      far = 0;
       key = stringIndex;
       recent = [cents];
       value = cents;

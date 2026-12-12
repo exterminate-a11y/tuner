@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#0e1013" />
+    <meta name="description" content="A simple guitar tuner for standard tuning." />
+    <title>Tuner</title>
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <main class="app">
+      <section class="readout idle" id="readout">
+        <div class="note" id="note">–</div>
+        <div class="string-label" id="stringLabel">Standard tuning</div>
+        <div class="meter" aria-hidden="true">
+          <div class="zone"></div>
+          <div class="center"></div>
+          <div class="needle" id="needle"></div>
+        </div>
+        <div class="cents" id="cents">&nbsp;</div>
+        <div class="hint" id="hint">Tap Start, then play a string</div>
+        <p class="message" id="message" role="alert" hidden></p>
+      </section>
+      <section class="controls">
+        <div class="strings" id="strings" role="group" aria-label="Lock to a string"></div>
+        <div class="actions">
+          <button type="button" id="auto" class="auto" aria-pressed="true">Auto</button>
+          <button type="button" id="start" class="start">Start</button>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

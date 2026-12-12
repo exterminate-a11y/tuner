@@ -1,0 +1,50 @@
+# Tuner
+
+A small guitar tuner that runs in the browser and installs to the home screen.
+Standard tuning only (E A D G B E, A4 = 440 Hz). Plain HTML, CSS and JavaScript:
+no build step, no dependencies.
+
+Live at https://exterminate-a11y.github.io/tuner/
+
+## Use
+
+1. Open the page in Chrome. To install it, use the menu › **Add to Home screen**.
+2. Tap **Start** and allow the microphone.
+3. Play one string. The tuner shows the note, the string number and how many
+   cents it is off. The needle turns green within ±3 cents; otherwise the arrow
+   says which way to turn the peg (**▲ Tune up** when flat, **▼ Tune down** when
+   sharp).
+4. By default it picks the nearest string. Tap a string button to lock onto
+   that string (useful when a string is far off); tap it again or tap **Auto**
+   to unlock.
+
+While running, the tuner asks the browser to keep the screen on. After the
+first visit the app also works offline.
+
+## How it works
+
+`pitch.js` finds the period with YIN (cumulative mean normalised difference,
+absolute threshold, parabolic interpolation) on a low-passed copy of a window
+of about 85 ms. That settles the octave. It then measures each partial's
+frequency from the spectrum and fits the string's inharmonicity, so it reports
+the fundamental (partial 1) even when the upper partials run sharp or the
+fundamental itself is weak. A median plus exponential smoother steadies the
+needle. On the synthetic test signals (every string, in tune and up to ±45
+cents off, with harmonics, inharmonicity up to B = 3e-4, bright spectra, a
+high-passed fundamental, noise and a decaying envelope) the detected pitch is
+within 1 cent.
+
+## Tests
+
+```sh
+node --test
+```
+
+Needs Node 22.2 or later. To regenerate the icons: `node tools/make-icons.mjs`.
+
+## Privacy
+
+Microphone audio is analysed on the device and not sent anywhere. The app has
+no analytics, loads nothing from other sites, stores nothing, and makes no
+network requests except loading its own files. A strict Content Security
+Policy enforces the "own files only" part in the browser.

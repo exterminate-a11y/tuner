@@ -497,14 +497,17 @@ export function analyse(freq, lockedIndex) {
 // Needle smoothing: median of the last few readings, then an exponential
 // smoother in cents whose time constant is in milliseconds, so it behaves the
 // same at 60 or 120 frames per second. It restarts when the target string
-// (key) changes, after a gap of more than GAP_RESET_MS between updates, or
-// when JUMP_FRAMES readings in a row are more than JUMP_RESET_CENTS from the
-// smoothed value (a new note, e.g. after hum; one stray reading is not
-// enough, the median absorbs it).
+// (key) changes or after a gap of more than GAP_RESET_MS between updates.
+// It jumps straight to a new level when the MEDIAN is more than
+// JUMP_RESET_CENTS from the smoothed value for JUMP_FRAMES updates in a row
+// (a new note, e.g. a pluck after hum); the value is held while such a jump
+// is pending. Because the median of 5 needs 3 new readings to move, a burst
+// of 2 stray readings does not move the needle, and vibrato of up to about
+// +-45 cents never triggers a jump.
 
 const MEDIAN_SIZE = 5;
 const TIME_CONSTANT_MS = 70;
-const JUMP_RESET_CENTS = 40;
+const JUMP_RESET_CENTS = 50;
 const JUMP_FRAMES = 2;
 const GAP_RESET_MS = 250;
 
@@ -514,7 +517,7 @@ export function createSmoother(options) {
   let lastTime = -1;
   let value = 0;
   let recent = [];
-  let far = 0; // readings in a row more than JUMP_RESET_CENTS from value
+  let far = 0; // updates in a row with the median more than JUMP_RESET_CENTS from value
 
   function reset(options) {
     readOpts('options', options, {});
@@ -532,8 +535,7 @@ export function createSmoother(options) {
     if (lastTime >= 0 && timeMs < lastTime) {
       throw new RangeError(`timeMs went backwards (${timeMs} < ${lastTime})`);
     }
-    far = lastTime >= 0 && Math.abs(cents - value) > JUMP_RESET_CENTS ? far + 1 : 0;
-    if (stringIndex !== key || lastTime < 0 || timeMs - lastTime > GAP_RESET_MS || far >= JUMP_FRAMES) {
+    if (stringIndex !== key || lastTime < 0 || timeMs - lastTime > GAP_RESET_MS) {
       far = 0;
       key = stringIndex;
       recent = [cents];
@@ -546,8 +548,13 @@ export function createSmoother(options) {
     const sorted = recent.slice().sort((p, q) => p - q);
     const mid = sorted.length >> 1;
     const median = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-    const alpha = 1 - Math.exp(-(timeMs - lastTime) / TIME_CONSTANT_MS);
-    value += alpha * (median - value);
+    far = Math.abs(median - value) > JUMP_RESET_CENTS ? far + 1 : 0;
+    if (far >= JUMP_FRAMES) {
+      far = 0;
+      value = median;
+    } else if (far === 0) {
+      value += (1 - Math.exp(-(timeMs - lastTime) / TIME_CONSTANT_MS)) * (median - value);
+    } // else: a jump may be starting; hold the value until it is confirmed
     lastTime = timeMs;
     return value;
   }

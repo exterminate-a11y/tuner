@@ -5,7 +5,7 @@ const DISPLAY_LIMIT_CENTS = 50;
 const HOLD_MS = 700; // keep showing the last reading this long after the sound stops
 const MIN_FRAME_MS = 14; // analyse at most about 70 times a second
 const LOCK_RANGE_SEMITONES = 8; // a locked string still reads this far off
-const AUTO_RANGE = { minFreq: 60, maxFreq: 400 };
+const AUTO_RANGE = { minFreq: 70, maxFreq: 400 }; // above 50/60 Hz mains hum
 const SWITCH_FRAMES = 2; // in auto mode, a different string must be heard this many frames in a row
 
 const $ = (id) => document.getElementById(id);
@@ -64,7 +64,13 @@ function setLock(index) {
   pendingCount = 0;
   stringButtons.forEach((b, i) => b.setAttribute('aria-pressed', String(i === locked)));
   ui.auto.setAttribute('aria-pressed', String(locked === null));
-  if (locked !== null && !lastHeard) showTarget(locked);
+  if (!lastHeard) {
+    if (locked !== null) showTarget(locked);
+    else {
+      ui.note.textContent = '–';
+      ui.stringLabel.textContent = 'Standard tuning';
+    }
+  }
 }
 
 function lockRange(index) {
@@ -132,8 +138,11 @@ function frame(now) {
   analyser.getFloatTimeDomainData(buf);
   const range = locked === null ? AUTO_RANGE : lockRange(locked);
   const pitch = detectPitch(buf, ctx.sampleRate, range);
-  if (pitch) {
-    const { index, cents } = analyse(pitch.freq, locked);
+  // In auto mode analyse() gives null for a pitch over a semitone from every
+  // string (hum, noise between strings): treat it as no reading.
+  const reading = pitch && analyse(pitch.freq, locked);
+  if (reading) {
+    const { index, cents } = reading;
     if (locked === null && shownIndex !== null && index !== shownIndex) {
       // A one-frame jump to another string is more likely a glitch in a
       // fading note than a new string: wait for it to repeat.
@@ -179,7 +188,7 @@ function micErrorText(err) {
   switch (err && err.name) {
     case 'NotAllowedError':
     case 'SecurityError':
-      return 'Microphone access was blocked. Allow the microphone for this site (Chrome: lock icon › Permissions), then tap Start again.';
+      return "Microphone access is blocked. Allow it in Chrome's site settings for this page, or long-press the app icon › App info › Permissions.";
     case 'NotFoundError':
     case 'OverconstrainedError':
       return 'No microphone was found on this device.';

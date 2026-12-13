@@ -20,6 +20,15 @@ Live at https://exterminate-a11y.github.io/tuner/
    itself, but hum overtones that fall near a string may still show. Tap a
    string button to lock onto that string (useful when a string is far off);
    tap it again or tap **Auto** to unlock.
+   If the previous string is still ringing when you pluck the next one, the
+   tuner shows one of the two strings that are sounding (the louder one once
+   it is clearly louder) or nothing, never a third string. When the two are
+   about as loud, or their overtones overlap, the reading can be off (a few
+   cents for most pairs; up to about 40 cents for low E with D or G
+   ringing), so
+   let the other string die down (or mute it) for the final check.
+   Low E with B or high E, and A with high E, are special: the higher string
+   is an overtone of the lower one, so the lower string may be shown.
 5. Hold a string in tune (within ±3 cents) for about half a second: the
    readout flashes once and the phone gives one short vibration (where the
    browser supports vibration). It does this once per time the string comes
@@ -43,17 +52,29 @@ absolute threshold, parabolic interpolation) on a low-passed copy of a window
 of about 85 ms. That settles the octave. It then measures each partial's
 frequency from the spectrum and fits the string's inharmonicity, so it reports
 the fundamental (partial 1) even when the upper partials run sharp or the
-fundamental itself is weak. A median plus exponential smoother steadies the
-needle. On the synthetic test signals (every string, in tune and up to ±45
-cents off, with harmonics, inharmonicity up to B = 3e-4, bright spectra, a
-high-passed fundamental, noise and a decaying envelope) the detected pitch is
-within 1 cent.
+fundamental itself is weak (tested down to 40 dB below partial 2, with
+partials 1 and 2 both 30 dB below partial 3, and through a steep low-cut). Two
+strings sounding together share a lower period; if the period found has no
+partial 1 of its own and either the pattern of two higher notes (no partial 2,
+5 or 7) or a strong peak between its harmonics, it looks again for a shorter
+period and takes the most periodic one, the louder note. If the fit then lands
+far from a strong partial 1 while such a peak is present, another note's
+partials got in and nothing is reported. A median plus exponential smoother
+steadies the needle. On the synthetic test signals (every string, in tune and
+up to ±45 cents off, with harmonics, inharmonicity up to B = 3e-4, bright
+spectra, a high-passed fundamental, noise and a decaying envelope) the
+detected pitch is within 1 cent.
 
 ## Tests
 
 ```sh
-node --test
+npm test
 ```
+
+`npm test` runs the suite under a time-limited runner (`tools/run-tests.mjs`).
+On its time limit or a signal it stops the test run and the processes in its
+group; if the runner itself is killed, the run's node processes end by
+themselves. A test that detaches its own processes is outside its reach.
 
 Needs Node 22.2 or later. To regenerate the icons: `node tools/make-icons.mjs`.
 

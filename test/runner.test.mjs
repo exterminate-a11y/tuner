@@ -1,83 +1,139 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const RUNNER = fileURLToPath(new URL('../tools/run-tests.mjs', import.meta.url));
-const SPIN = fileURLToPath(new URL('../tools/fixtures/spin.mjs', import.meta.url));
-const WALL_MS = 1500;
+const tool = (path) => fileURLToPath(new URL(`../tools/${path}`, import.meta.url));
+const RUNNER = tool('run-tests.mjs');
+const SPIN = tool('fixtures/spin.mjs');
+const NESTED = tool('fixtures/nested.mjs');
 const GRACE_MS = 2000; // the runner's SIGTERM-to-SIGKILL grace
-const HARD_MS = 15000; // this test's own outer limit
+const MARGIN_MS = 1500;
+const HARD_MS = 20000; // each test's own outer limit
 
-// Starts the runner on the endless-loop fixture. Resolves with the runner's
-// exit code, the elapsed time and the test run's process group. An outer
-// timer kills the runner (and the group, if known) so this test cannot hang.
-function runSpin({ wallMs, afterGroup }) {
-  const env = { ...process.env, RUN_TESTS_REPORT_GROUP: '1' };
-  delete env.NODE_TEST_CONTEXT; // the runner's own `node --test` is a fresh run
-  const start = Date.now();
-  const runner = spawn(process.execPath, [RUNNER, `--wall=${wallMs}`, SPIN], { env, stdio: ['ignore', 'ignore', 'pipe'] });
-  let group = null;
-  let stderr = '';
-  return new Promise((resolve, reject) => {
-    const hard = setTimeout(() => {
-      runner.kill('SIGKILL');
-      if (group) gone(group) || process.kill(-group, 'SIGKILL');
-      reject(new Error(`runner still running after ${HARD_MS} ms`));
-    }, HARD_MS);
-    runner.stderr.on('data', (chunk) => {
-      stderr += chunk;
-      const m = /run-tests: group (\d+)/.exec(stderr);
-      if (m && group === null) {
-        group = Number(m[1]);
-        if (afterGroup) afterGroup(runner);
-      }
-    });
-    runner.on('exit', (code, signal) => {
-      clearTimeout(hard);
-      resolve({ code, signal, ms: Date.now() - start, group, stderr });
-    });
-  });
-}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// True when no process is left in the group.
-function gone(group) {
+// True while a process (pid > 0) or process group (pid < 0) has a live
+// member. EPERM: dead but not yet reaped (macOS), so not alive.
+function alive(pid) {
   try {
-    process.kill(-group, 0);
-    return false;
+    process.kill(pid, 0);
+    return true;
   } catch (err) {
-    if (err.code === 'ESRCH') return true;
-    if (err.code === 'EPERM') return false; // dead but not yet reaped
+    if (err.code === 'ESRCH' || err.code === 'EPERM') return false;
     throw err;
   }
 }
 
-// Allows the system up to 2 s to reap the killed processes.
-async function waitGone(group) {
-  for (let i = 0; i < 100 && !gone(group); i++) await new Promise((r) => setTimeout(r, 20));
-  return gone(group);
+async function until(check, ms, what) {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await sleep(20);
+  }
 }
 
-// Claim (README): the suite runs under a time-limited runner; a test stuck in
-// an endless loop is stopped and its whole process group is gone.
-test('run-tests: an endless test is stopped at the wall limit and its process group is gone', { timeout: HARD_MS + 5000 }, async (t) => {
-  const r = await runSpin({ wallMs: WALL_MS });
-  t.diagnostic(`exit ${r.code} after ${r.ms} ms`);
-  assert.ok(r.group > 0, `no group reported: ${r.stderr}`);
-  assert.equal(r.code, 124);
-  assert.ok(r.ms < WALL_MS + GRACE_MS + 1500, `took ${r.ms} ms`);
-  assert.ok(r.ms >= WALL_MS, `ended early, after ${r.ms} ms`);
-  assert.ok(await waitGone(r.group), 'test process group still alive');
+const readPid = (file) => (existsSync(file) ? Number(readFileSync(file, 'utf8')) || 0 : 0);
+
+// Runs `body` with a temp folder and a hard outer timer; afterwards kills
+// every pid and group it recorded and removes the folder.
+async function withRun(body) {
+  const dir = mkdtempSync(join(tmpdir(), 'run-tests-'));
+  const pids = [];
+  let hard;
+  try {
+    await Promise.race([
+      body(dir, pids),
+      new Promise((_, reject) => {
+        hard = setTimeout(() => reject(new Error(`still running after ${HARD_MS} ms`)), HARD_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(hard);
+    for (const pid of pids) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // already gone
+      }
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// Starts the runner on `file`; records its pid. Resolves `exited` with the
+// exit code.
+function startRunner(dir, pids, file, wall) {
+  const env = {
+    ...process.env,
+    RUN_TESTS_GROUP_FILE: join(dir, 'group'),
+    INNER_GROUP_FILE: join(dir, 'inner-group'),
+    SPIN_PID_FILE: join(dir, 'spin'),
+  };
+  delete env.NODE_TEST_CONTEXT; // the runner's `node --test` is a fresh run
+  const runner = spawn(process.execPath, [RUNNER, `--wall=${wall}`, file], { env, stdio: 'ignore' });
+  pids.push(runner.pid);
+  const exited = new Promise((resolve) => runner.on('exit', (code, signal) => resolve({ code, signal })));
+  return { runner, exited };
+}
+
+// Waits for the spin fixture to start; records the groups and its pid.
+async function spinning(dir, pids, nested) {
+  const files = ['group', 'spin', ...(nested ? ['inner-group'] : [])].map((f) => join(dir, f));
+  await until(() => files.every((f) => readPid(f) > 0), 10000, 'the spin fixture');
+  const [group, spin, inner] = files.map(readPid);
+  pids.push(-group, spin, ...(inner ? [-inner] : []));
+  return { group, spin, inner };
+}
+
+// Claim (README): the runner stops the test run and the processes in its
+// group on a time limit or a signal.
+test('run-tests: a test stuck in a loop is stopped at the wall limit, with its group', { timeout: HARD_MS + 5000 }, async (t) => {
+  await withRun(async (dir, pids) => {
+    const start = Date.now();
+    const { exited } = startRunner(dir, pids, SPIN, 1500);
+    const { group, spin } = await spinning(dir, pids, false);
+    const { code } = await exited;
+    const ms = Date.now() - start;
+    t.diagnostic(`exit ${code} after ${ms} ms`);
+    assert.equal(code, 124);
+    assert.ok(ms >= 1500 && ms < 1500 + GRACE_MS + MARGIN_MS, `took ${ms} ms`);
+    await until(() => !alive(spin) && !alive(-group), 2000, 'the group to go');
+  });
 });
 
-test('run-tests: SIGTERM to the runner mid-run ends it and its process group is gone', { timeout: HARD_MS + 5000 }, async (t) => {
-  const r = await runSpin({
-    wallMs: 60000,
-    afterGroup: (runner) => setTimeout(() => runner.kill('SIGTERM'), 300),
+for (const [signal, number] of [['SIGTERM', 15], ['SIGINT', 2]]) {
+  test(`run-tests: ${signal} to a runner running a runner stops both groups and the inner spin`, { timeout: HARD_MS + 5000 }, async (t) => {
+    await withRun(async (dir, pids) => {
+      const { runner, exited } = startRunner(dir, pids, NESTED, 60000);
+      const { group, spin, inner } = await spinning(dir, pids, true);
+      await sleep(500);
+      const sent = Date.now();
+      runner.kill(signal);
+      const { code } = await exited;
+      await until(() => !alive(spin) && !alive(-inner) && !alive(-group), 1000, 'the groups to go');
+      const ms = Date.now() - sent;
+      t.diagnostic(`exit ${code}; spin and both groups gone ${ms} ms after ${signal}`);
+      assert.equal(code, 128 + number);
+      assert.ok(ms < GRACE_MS + MARGIN_MS, `took ${ms} ms`);
+    });
   });
-  t.diagnostic(`exit ${r.code} after ${r.ms} ms`);
-  assert.ok(r.group > 0, `no group reported: ${r.stderr}`);
-  assert.equal(r.code, 128 + 15);
-  assert.ok(r.ms < 5000, `took ${r.ms} ms`);
-  assert.ok(await waitGone(r.group), 'test process group still alive');
+}
+
+// Claim (README): if the runner itself is killed (SIGKILL), every node
+// process of the run ends by itself.
+test('run-tests: when the runner is SIGKILLed, the watchdog ends its test group', { timeout: HARD_MS + 5000 }, async (t) => {
+  await withRun(async (dir, pids) => {
+    const { runner, exited } = startRunner(dir, pids, SPIN, 60000);
+    const { group, spin } = await spinning(dir, pids, false);
+    await sleep(300);
+    const sent = Date.now();
+    runner.kill('SIGKILL');
+    await exited;
+    await until(() => !alive(spin) && !alive(-group), 2000, 'the watchdog');
+    t.diagnostic(`spin and group gone ${Date.now() - sent} ms after SIGKILL`);
+  });
 });

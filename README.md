@@ -20,6 +20,14 @@ Live at https://exterminate-a11y.github.io/tuner/
    itself, but hum overtones that fall near a string may still show. Tap a
    string button to lock onto that string (useful when a string is far off);
    tap it again or tap **Auto** to unlock.
+   If the previous string is still ringing when you pluck the next one, the
+   tuner shows one of the two strings that are sounding (the louder one once
+   it is clearly louder) or nothing, never a third string. When the two are
+   about as loud, or their overtones overlap, the reading can be off (a few
+   cents for most pairs; up to about 22 cents for low E with G ringing), so
+   let the other string die down (or mute it) for the final check.
+   Low E with B or high E, and A with high E, are special: the higher string
+   is an overtone of the lower one, so the lower string may be shown.
 5. Hold a string in tune (within ±3 cents) for about half a second: the
    readout flashes once and the phone gives one short vibration (where the
    browser supports vibration). It does this once per time the string comes
@@ -43,7 +51,12 @@ absolute threshold, parabolic interpolation) on a low-passed copy of a window
 of about 85 ms. That settles the octave. It then measures each partial's
 frequency from the spectrum and fits the string's inharmonicity, so it reports
 the fundamental (partial 1) even when the upper partials run sharp or the
-fundamental itself is weak. A median plus exponential smoother steadies the
+fundamental itself is weak. If the period found has neither its own partial 1
+nor 2, or its partials all belong to notes higher up (two strings sounding
+together share a lower period), it looks again for a shorter period and takes
+the most periodic one, the louder note. If the fit lands far from a strong
+partial 1, another note's partials got in and nothing is reported. A median
+plus exponential smoother steadies the
 needle. On the synthetic test signals (every string, in tune and up to ±45
 cents off, with harmonics, inharmonicity up to B = 3e-4, bright spectra, a
 high-passed fundamental, noise and a decaying envelope) the detected pitch is

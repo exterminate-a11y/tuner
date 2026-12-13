@@ -1,5 +1,5 @@
 {
-  "cache": "tuner-v7",
+  "cache": "tuner-v8",
   "hashes": {
     "app.js": "b8932f463da72ad4f7954c795943e7dfcace693933540690c6f70a93ed5843d2",
     "config.js": "c08d9af680cf652af3cee9b7ad480fda4603aff91954957af825348b87ba7dd7",
@@ -9,7 +9,7 @@
     "icons/maskable-512.png": "32f764b205735ddded9b2820da6708bf05351c4395e24f42be07b68c1d6bdbb7",
     "index.html": "83cb5240c7554bcb1576fe750e8e9b0be4a24eae1da16868b1be225166b5025a",
     "manifest.webmanifest": "db01dd145681ef1a0ff84bdfaf6d18b175c88b3baab9464217f1854169ccf701",
-    "pitch.js": "4612cdfee2d05c3d5429fd885b85cb96b2d027bfbe00818e552803d57779ada9",
+    "pitch.js": "3ca82456afae9469111d291b1d4427b5bc5149290dcec34d48587cc89f77de29",
     "style.css": "fd801330b4e4a8ef4d0c7377486806f56f24b940fc84d77fe8a4c92497b7d1c4"
   }
 }

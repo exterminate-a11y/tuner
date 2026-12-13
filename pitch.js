@@ -154,6 +154,19 @@ const NEXT_SEARCH_CENTS = 35; // higher partials: window around the fitted predi
 const ANCHOR_POWER = 0.05; // only partials within 13 dB of the strongest steer that prediction
 const MIN_PARTIAL_POWER = 1e-3; // partials 30 dB below the strongest are ignored
 const SUBHARMONIC_SHARE = 0.15; // see fitFundamental
+// Two strings sounding together (B3 still ringing when E4 is plucked) have a
+// common subharmonic (82.4 Hz there) whose partials 3 and 4 are the two real
+// notes: YIN locks onto that period. See fitFundamental and detectPitch.
+const WEAK_PARTIAL = 0.01; // a partial more than 20 dB below the strongest counts as missing
+const COMMON_SUBHARMONIC_SHARE = 0.15; // power off two series p*n, q*n (p, q >= 2) below this share
+const RETRY_ABOVE = 1.25; // a retry only looks for periods this much shorter
+const MAX_RETRIES = 2;
+const RETRY_MAX_APERIODICITY = 0.6; // the other note keeps the louder one's dip shallow
+const RETRY_SLACK = 0.02; // on a retry, the deepest dip (the louder note) wins
+const CHECK_FIRST_POWER = 0.1; // a partial 1 within 10 dB of the strongest ...
+const CHECK_FIRST_CENTS = 25; // ... must be within this of the fitted partial 1,
+const CHECK_FIRST_BINS = 0.1; // or within this fraction of a bin (short windows)
+const LOOK_HIGHER = Symbol('look higher');
 const B_MIN = -1e-4;
 const B_MAX = 2e-3;
 
@@ -191,11 +204,30 @@ export function detectPitch(samples, sampleRate, options) {
   if (Math.sqrt(energy / W) < RMS_GATE) return null;
 
   const D = Math.max(1, Math.floor(sampleRate / (YIN_RATE_PER_MAX_FREQ * maxFreq)));
-  const coarse = yin(D === 1 ? x : lowPassDecimate(x, D), sampleRate / D, minFreq, maxFreq);
-  if (coarse === null) return null;
-  const freq = fitFundamental(x, sampleRate, coarse.freq);
-  if (freq === null || freq < minFreq || freq > maxFreq) return null;
-  return { freq, clarity: coarse.clarity };
+  const z = D === 1 ? x : lowPassDecimate(x, D);
+  const spectrum = makeSpectrum(x, sampleRate);
+  // When the period YIN finds has no partial 1 of its own and its partials
+  // are those of other notes (a common subharmonic of two strings, or a
+  // sub-octave), look again for a shorter period only. A retry takes the
+  // deepest dip, as the louder note's period is the most periodic one left.
+  let lowest = minFreq;
+  for (let retry = 0; retry <= MAX_RETRIES; retry++) {
+    const coarse =
+      retry === 0
+        ? yin(z, sampleRate / D, lowest, maxFreq, MAX_APERIODICITY, FALLBACK_SLACK, true)
+        : yin(z, sampleRate / D, lowest, maxFreq, RETRY_MAX_APERIODICITY, RETRY_SLACK, false);
+    if (coarse === null) return null;
+    const freq = fitFundamental(spectrum, coarse.freq);
+    if (freq === null) return null;
+    if (freq === LOOK_HIGHER) {
+      lowest = coarse.freq * RETRY_ABOVE;
+      if (!(lowest < maxFreq)) return null;
+      continue;
+    }
+    if (freq < minFreq || freq > maxFreq) return null;
+    return { freq, clarity: coarse.clarity };
+  }
+  return null;
 }
 
 // Moving average of length 2D applied twice (zeros at multiples of
@@ -218,7 +250,10 @@ function lowPassDecimate(x, D) {
   return z;
 }
 
-function yin(z, rate, minFreq, maxFreq) {
+// YIN. With firstBelow, the first dip under YIN_THRESHOLD is the period;
+// otherwise (and when there is none) the first dip within `slack` of the
+// deepest. A best dip above maxAperiodicity counts as unpitched.
+function yin(z, rate, minFreq, maxFreq, maxAperiodicity, slack, firstBelow) {
   const Z = z.length;
   const tauMin = Math.max(2, Math.floor(rate / maxFreq));
   const tauMax = Math.ceil(rate / minFreq) + 1;
@@ -250,7 +285,7 @@ function yin(z, rate, minFreq, maxFreq) {
   // Absolute threshold: the first dip below it is the period. Taking the
   // first one (shortest lag) avoids picking a multiple of the period.
   let best = -1;
-  for (let tau = tauMin; tau < tauMax; tau++) {
+  for (let tau = tauMin; firstBelow && tau < tauMax; tau++) {
     if (cmnd[tau] < YIN_THRESHOLD) {
       while (tau + 1 < tauMax && cmnd[tau + 1] < cmnd[tau]) tau++;
       if (isDip(tau)) best = tau;
@@ -266,13 +301,13 @@ function yin(z, rate, minFreq, maxFreq) {
     }
     if (deepest < 0) return null;
     for (let tau = tauMin; tau <= deepest; tau++) {
-      if (isDip(tau) && cmnd[tau] <= cmnd[deepest] + FALLBACK_SLACK) {
+      if (isDip(tau) && cmnd[tau] <= cmnd[deepest] + slack) {
         best = tau;
         break;
       }
     }
   }
-  if (cmnd[best] > MAX_APERIODICITY) return null;
+  if (cmnd[best] > maxAperiodicity) return null;
 
   // Parabolic interpolation on the raw difference function, which has no
   // normalisation slope.
@@ -380,7 +415,9 @@ function solveModel(parts) {
   return { f1: Math.sqrt(p * (1 + B)), B };
 }
 
-function fitFundamental(x, sampleRate, coarse) {
+// Hann-windowed copy and its zero-padded power spectrum, shared by every fit
+// of one frame.
+function makeSpectrum(x, sampleRate) {
   const W = x.length;
   const y = new Float64Array(W); // Hann-windowed signal
   for (let t = 0; t < W; t++) y[t] = x[t] * (0.5 - 0.5 * Math.cos((2 * Math.PI * t) / (W - 1)));
@@ -397,6 +434,15 @@ function fitFundamental(x, sampleRate, coarse) {
   const binHz = sampleRate / size;
   const polishStep = (0.1 * sampleRate) / W;
   const topHz = Math.min(MAX_PARTIAL_HZ, 0.45 * sampleRate);
+  return { y, mag, half, binHz, polishStep, topHz, sampleRate };
+}
+
+// Fits partial 1 around YIN's estimate. Returns its frequency; null when the
+// estimate is a sub-octave of a single note or the fit disagrees with a strong
+// partial 1; LOOK_HIGHER when the estimate has no partial 1 (or 2) of its own
+// and its partials belong to notes higher up.
+function fitFundamental(spectrum, coarse) {
+  const { y, mag, half, binHz, polishStep, topHz, sampleRate } = spectrum;
 
   // Finds the strongest spectral peak within +-cents of `predicted`, refined
   // to a fraction of a bin; null if there is none inside the window.
@@ -452,15 +498,41 @@ function fitFundamental(x, sampleRate, coarse) {
     if (peak) parts.push({ n, f: peak.f, power: peak.power, w: peak.power / (peak.f * peak.f) });
   }
   if (parts.length === 0) return null;
-  // If nearly all the power sits on every k-th partial, the true pitch is
-  // k times higher and YIN picked a sub-octave: report nothing.
   const total = parts.reduce((sum, p) => sum + p.power, 0);
+  const strongest = Math.max(...parts.map((p) => p.power));
+  // A missing partial 1 alone is normal (a phone mic loses low E's
+  // fundamental); it matters only together with the patterns below.
+  const missing = (n) => !parts.some((p) => p.n === n && p.power >= WEAK_PARTIAL * strongest);
+  const noFirst = missing(1);
+  // Neither partial 1 nor 2: no note sits at this estimate.
+  if (noFirst && missing(2)) return LOOK_HIGHER;
+  // If nearly all the power sits on every k-th partial, the true pitch is
+  // k times higher and YIN picked a sub-octave: report nothing, or look
+  // higher if partial 1 is missing too (another note may be there).
   for (let k = 2; k <= 4; k++) {
     const off = parts.reduce((sum, p) => sum + (p.n % k === 0 ? 0 : p.power), 0);
-    if (off < SUBHARMONIC_SHARE * total) return null;
+    if (off < SUBHARMONIC_SHARE * total) return noFirst ? LOOK_HIGHER : null;
   }
-  const strongest = Math.max(...parts.map((p) => p.power));
-  return solveModel(parts.filter((p) => p.power >= MIN_PARTIAL_POWER * strongest)).f1;
+  // Two notes at p and q times the estimate (p, q >= 2), with no partial 1:
+  // the estimate is their common subharmonic, not a note.
+  if (noFirst) {
+    for (let p = 2; p < MAX_PARTIALS; p++) {
+      for (let q = p + 1; q <= MAX_PARTIALS; q++) {
+        const off = parts.reduce((sum, r) => sum + (r.n % p === 0 || r.n % q === 0 ? 0 : r.power), 0);
+        if (off < COMMON_SUBHARMONIC_SHARE * total) return LOOK_HIGHER;
+      }
+    }
+  }
+  const f1 = solveModel(parts.filter((p) => p.power >= MIN_PARTIAL_POWER * strongest)).f1;
+  // A strong partial 1 that the fit lands far from means another note's
+  // partials were caught in the search windows: report nothing.
+  const own = parts.find((p) => p.n === 1);
+  const tolerance = Math.max(
+    f1 * (Math.pow(2, CHECK_FIRST_CENTS / 1200) - 1),
+    (CHECK_FIRST_BINS * sampleRate) / y.length,
+  );
+  if (own && own.power >= CHECK_FIRST_POWER * strongest && Math.abs(f1 - own.f) > tolerance) return null;
+  return f1;
 }
 
 // ---------------------------------------------------------------------------

@@ -91,6 +91,8 @@ async function boot({ ctxRuns = true } = {}) {
     vibrations: [],
     raf: null,
     tone: null, // frequency the fake mic hears, or null for silence
+    signal: null, // or a function of time (s) giving the sample the mic hears
+    now: 0, // time of the current animation frame (ms)
     ctxRuns, // whether audio contexts made from now on can run
   };
   globalThis.document = {
@@ -123,6 +125,10 @@ async function boot({ ctxRuns = true } = {}) {
         getFloatTimeDomainData(buf) {
           for (let i = 0; i < buf.length; i++) {
             buf[i] = env.tone ? 0.3 * Math.sin((2 * Math.PI * env.tone * i) / 48000) : 0;
+          }
+          // Or a signal of time: the window ends at the current frame time.
+          if (env.signal) {
+            for (let i = 0; i < buf.length; i++) buf[i] = env.signal(env.now / 1000 - (buf.length - i) / 48000);
           }
         },
       };
@@ -202,7 +208,11 @@ async function boot({ ctxRuns = true } = {}) {
     // Runs animation frames every 1000/fps ms from t0 for ms.
     frames(t0, ms, fps = 60) {
       let t = t0;
-      for (; t < t0 + ms; t += 1000 / fps) if (env.raf) env.raf(t);
+      for (; t < t0 + ms; t += 1000 / fps) {
+        env.now = t;
+        if (env.raf) env.raf(t);
+        if (api.onFrame) api.onFrame(t);
+      }
       return t;
     },
     micOpen() {
@@ -462,4 +472,37 @@ test('app: another string shown for 500 ms or more, then back, confirms the firs
   app.env.tone = STRINGS[1].freq;
   app.frames(t, 2000);
   assert.equal(app.env.vibrations.length, 2, 'confirmed again after a real switch');
+});
+
+// A plucked string from time `start` (s): five harmonics, decaying.
+function pluck(freq, start, amp, decay) {
+  const amps = [1, 0.8, 0.6, 0.4, 0.3];
+  return (time) => {
+    const t = time - start;
+    if (t < 0) return 0;
+    let v = 0;
+    amps.forEach((a, k) => (v += a * Math.sin(2 * Math.PI * freq * (k + 1) * t + k)));
+    return amp * Math.exp(-decay * t) * v;
+  };
+}
+
+// Claim (README): with B still ringing, plucking high E reads high E, never
+// low E (B3 and E4 share low E's period).
+test('app: high E plucked while B rings never shows, ticks or vibrates for low E', async () => {
+  const app = await startTuner(await boot());
+  const b3 = pluck(STRINGS[4].freq, 0, 0.08, 0.4);
+  const e4 = pluck(STRINGS[5].freq, 1.2, 0.12, 0.8);
+  app.env.signal = (time) => b3(time) + e4(time);
+  const labels = new Set();
+  app.onFrame = () => labels.add(app.el('stringLabel').textContent);
+  app.frames(0, 4000);
+  const sounding = new Set([STRINGS[4].name, STRINGS[5].name]);
+  for (const label of labels) {
+    const m = /· (\S+)$/.exec(label);
+    if (m) assert.ok(sounding.has(m[1]), `showed ${label}`);
+  }
+  assert.ok([...labels].some((l) => l.endsWith(STRINGS[5].name)), 'high E was shown');
+  const ticked = app.stringButtons.flatMap((b, i) => (b.classes.has('tuned') ? [STRINGS[i].name] : []));
+  assert.deepEqual(ticked, [STRINGS[4].name, STRINGS[5].name], 'B then high E confirmed, nothing else');
+  assert.equal(app.env.vibrations.length, 2);
 });

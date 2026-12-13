@@ -24,7 +24,8 @@ Live at https://exterminate-a11y.github.io/tuner/
    readout flashes once and the phone gives one short vibration (where the
    browser supports vibration). It does this once per time the string comes
    into tune; it can do so again after the string moves more than 5 cents
-   away, another string is played, or the note dies away.
+   away, another string is shown for half a second or more, or the note
+   dies away.
 6. That string's button then shows a ✓. The ticks last until you tap Stop or
    Start again. A ticked string that later drifts out of tune keeps its tick.
 

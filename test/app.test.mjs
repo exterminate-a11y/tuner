@@ -91,6 +91,7 @@ async function boot({ ctxRuns = true } = {}) {
     vibrations: [],
     raf: null,
     tone: null, // frequency the fake mic hears, or null for silence
+    ctxRuns, // whether audio contexts made from now on can run
   };
   globalThis.document = {
     getElementById: byId,
@@ -103,12 +104,13 @@ async function boot({ ctxRuns = true } = {}) {
   class FakeAudioContext {
     constructor() {
       this.sampleRate = 48000;
-      this.state = ctxRuns ? 'running' : 'suspended';
+      this.runs = env.ctxRuns;
+      this.state = this.runs ? 'running' : 'suspended';
       this.closed = false;
       env.contexts.push(this);
     }
     resume() {
-      return ctxRuns ? Promise.resolve() : new Promise(() => {}); // never runs without a tap
+      return this.runs ? Promise.resolve() : new Promise(() => {}); // never runs without a tap
     }
     close() {
       this.closed = true;
@@ -169,9 +171,16 @@ async function boot({ ctxRuns = true } = {}) {
       assert.equal(open.length, 1, `expected one pending mic request, found ${open.length}`);
       return open[0];
     },
-    // Grants the pending getUserMedia call with a new fake stream.
-    async grant() {
-      const call = api.pending();
+    // The getUserMedia call number n (0-based), which must still be pending.
+    call(n) {
+      const d = env.gumCalls[n];
+      assert.ok(d && !d.settled, `mic request ${n} is not pending`);
+      return d;
+    },
+    // Grants the pending getUserMedia call (or call number n) with a new
+    // fake stream.
+    async grant(n) {
+      const call = n == null ? api.pending() : api.call(n);
       const stream = { stopped: false, getTracks: () => [track], getAudioTracks: () => [track] };
       const track = { stop: () => (stream.stopped = true), addEventListener() {} };
       env.streams.push(stream);
@@ -179,10 +188,10 @@ async function boot({ ctxRuns = true } = {}) {
       await settle();
       return stream;
     },
-    async deny(name) {
+    async deny(name, n) {
       const err = new Error(name);
       err.name = name;
-      api.pending().reject(err);
+      (n == null ? api.pending() : api.call(n)).reject(err);
       await settle();
     },
     async setVisible(visible) {
@@ -370,4 +379,87 @@ test('app: a resume whose audio will not run without a tap falls back to "Tap St
   await settle();
   assert.ok(!app.running() && !app.micOpen() && !app.el('start').disabled);
   assert.ok(app.env.contexts.every((c) => c.closed));
+});
+
+// An outdated open (an auto-resume the user has since replaced with Stop and
+// Start) has no say when it fails: the fresh Start keeps its mic.
+test('app: an outdated resume failing while a fresh Start is pending does not cancel it', async () => {
+  const app = await startTuner(await boot());
+  await app.setVisible(false);
+  await app.setVisible(true); // resume: request 1 pending
+  app.el('start').click(); // Stop
+  app.el('start').click(); // Start: request 2 pending
+  await settle();
+  assert.equal(app.env.gumCalls.length, 3);
+  await app.deny('NotReadableError', 1); // the outdated request fails
+  assert.equal(app.el('message').textContent, '', 'no message from the outdated request');
+  assert.ok(app.running(), 'still showing Stop while the fresh Start is pending');
+  await app.grant(2);
+  assert.ok(app.running() && app.micOpen(), 'the fresh Start opened the mic');
+  assert.equal(app.env.streams.filter((s) => !s.stopped).length, 1);
+  assert.equal(app.el('message').textContent, '');
+  assert.ok(app.env.raf, 'frames are running');
+});
+
+test('app: an outdated resume timing out on its audio after Stop and Start does not cancel the fresh Start', async () => {
+  const app = await startTuner(await boot());
+  await app.setVisible(false);
+  app.env.ctxRuns = false; // this resume's audio will not run without a tap
+  await app.setVisible(true);
+  await app.grant(1); // the resume now waits out its audio timeout
+  assert.ok(app.running(), 'shows Stop during the wait');
+  app.el('start').click(); // Stop
+  app.env.ctxRuns = true; // a tap lets the fresh audio run
+  app.el('start').click(); // Start: request 2 pending
+  await settle();
+  await new Promise((r) => setTimeout(r, 1600)); // the outdated open times out
+  await settle();
+  assert.equal(app.el('message').textContent, '', 'no message from the outdated open');
+  await app.grant(2);
+  assert.ok(app.running() && app.micOpen(), 'the fresh Start opened the mic');
+  assert.equal(app.env.streams.filter((s) => !s.stopped).length, 1);
+  assert.ok(app.env.contexts.filter((c) => !c.closed).length === 1, 'only the fresh audio is open');
+});
+
+test('app: Stop during a pending resume, then the outdated request is denied: no message, stays stopped', async () => {
+  const app = await startTuner(await boot());
+  await app.setVisible(false);
+  await app.setVisible(true); // resume pending
+  app.el('start').click(); // Stop
+  await app.deny('NotAllowedError');
+  assert.doesNotMatch(app.el('message').textContent, /Microphone access is blocked/);
+  assert.equal(app.el('message').textContent, '');
+  assert.ok(!app.running() && !app.micOpen() && !app.el('start').disabled);
+  assert.ok(app.env.contexts.every((c) => c.closed));
+});
+
+// Claim (README): a held string confirms again after another string is
+// played for half a second or more, but not after a brief jump to another
+// string and back (a glitch in the same held note).
+test('app: a 2-frame jump to another string and back does not confirm the held string twice', async () => {
+  const app = await startTuner(await boot());
+  app.env.tone = STRINGS[1].freq; // A2 in tune
+  let t = app.frames(1000, 1500);
+  assert.equal(app.env.vibrations.length, 1);
+  app.env.tone = STRINGS[2].freq; // D3 for two frames: shown, then gone
+  app.env.raf(t);
+  app.env.raf(t + 17);
+  assert.equal(app.el('note').textContent, STRINGS[2].note, 'the glitch was shown');
+  app.env.tone = STRINGS[1].freq;
+  app.frames(t + 34, 2000);
+  assert.equal(app.el('note').textContent, STRINGS[1].note);
+  assert.equal(app.env.vibrations.length, 1, 'still one vibration for the same held note');
+});
+
+test('app: another string shown for 500 ms or more, then back, confirms the first string again', async () => {
+  const app = await startTuner(await boot());
+  app.env.tone = STRINGS[1].freq;
+  let t = app.frames(1000, 1500);
+  assert.equal(app.env.vibrations.length, 1);
+  app.env.tone = STRINGS[2].freq * Math.pow(2, 20 / 1200); // D3, 20 cents sharp: never confirms
+  t = app.frames(t, 600);
+  assert.equal(app.el('note').textContent, STRINGS[2].note);
+  app.env.tone = STRINGS[1].freq;
+  app.frames(t, 2000);
+  assert.equal(app.env.vibrations.length, 2, 'confirmed again after a real switch');
 });

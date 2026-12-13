@@ -8,6 +8,7 @@ const RESUME_TIMEOUT_MS = 1500; // an AudioContext that will not run by then nee
 const HOLD_MS = 700; // keep showing the last reading this long after the sound stops
 const MIN_FRAME_MS = 14; // analyse at most about 70 times a second
 const SWITCH_FRAMES = 2; // in auto mode, a different string must be heard this many frames in a row
+const CONFIRM_SWITCH_MS = 500; // auto mode: a new string counts for the confirmation once shown this long
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -39,6 +40,8 @@ let farSeen = 0; // last time a clear pitch far from every string was heard (aut
 let shownIndex = null; // string on display while a note is held
 let pendingIndex = null; // auto mode: a different string heard ...
 let pendingCount = 0; // ... this many frames in a row
+let confirmIndex = null; // string the confirmation is following
+let otherSince = -1; // auto mode: since when another string has been shown, or -1
 let wakeLock = null;
 let wakeLockPending = false;
 
@@ -103,7 +106,7 @@ function signalConfirmed() {
 function setLock(index) {
   locked = index;
   smoother.reset();
-  confirm.reset();
+  resetConfirm();
   shownIndex = null;
   pendingIndex = null;
   pendingCount = 0;
@@ -212,7 +215,7 @@ function frame(now) {
     const smoothed = smoother.update(cents, index, now);
     showReading(index, smoothed);
     // Held in tune long enough: confirm once (decided on the unrounded value).
-    if (confirm.update(smoothed, index, now)) {
+    if (followConfirm(index, now) && confirm.update(smoothed, index, now)) {
       markTuned(index);
       signalConfirmed();
     }
@@ -222,6 +225,29 @@ function frame(now) {
     holdOrIdle(now);
   }
   if (!lastHeard) showFarHint(farSeen > 0 && now - farSeen <= HOLD_MS);
+}
+
+// Whether this frame's reading goes to the confirmation. A different string
+// (which re-arms it) is followed only once it has been shown for
+// CONFIRM_SWITCH_MS: a brief jump to another string and back is skipped, so
+// the same held note does not confirm twice.
+function followConfirm(index, now) {
+  if (confirmIndex === null || index === confirmIndex) {
+    confirmIndex = index;
+    otherSince = -1;
+    return true;
+  }
+  if (otherSince < 0) otherSince = now;
+  if (now - otherSince < CONFIRM_SWITCH_MS) return false;
+  confirmIndex = index;
+  otherSince = -1;
+  return true;
+}
+
+function resetConfirm() {
+  confirm.reset();
+  confirmIndex = null;
+  otherSince = -1;
 }
 
 // No usable reading this frame: keep the last one for HOLD_MS, then go idle.
@@ -247,7 +273,7 @@ function goIdle(hint) {
   pendingIndex = null;
   pendingCount = 0;
   smoother.reset();
-  confirm.reset();
+  resetConfirm();
   showIdle(hint);
 }
 
@@ -276,7 +302,8 @@ function micErrorText(err) {
 
 // Opens the mic and audio graph. Throws on failure, after undoing whatever it
 // set up. Returns false, also after undoing, if it was superseded while
-// waiting (Stop, or the page hidden: see openToken).
+// waiting (Stop, Start again, or the page hidden: see openToken), whether it
+// then succeeded or failed.
 const SUPERSEDED = new Error('superseded');
 
 async function openAudio() {
@@ -320,7 +347,10 @@ async function openAudio() {
   } catch (err) {
     if (stream) for (const track of stream.getTracks()) track.stop();
     if (ctx) ctx.close().catch(() => {});
-    if (err === SUPERSEDED) return false;
+    // An open that was superseded (Stop, Start again, or hidden) while it
+    // waited has no say any more: whatever it failed with, it just gives up,
+    // without touching the current state or the message.
+    if (err === SUPERSEDED || !current()) return false;
     throw err;
   } finally {
     openings--;

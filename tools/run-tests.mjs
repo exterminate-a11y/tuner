@@ -10,15 +10,15 @@
 //
 //   node tools/run-tests.mjs [--wall=MS] [node --test arguments...]
 //
-// The wall limit is TEST_WALL_MS or --wall=MS (default 100 s; the full suite
-// takes about 25 to 30 s on a desktop). Each test also gets --test-timeout.
+// The wall limit is TEST_WALL_MS or --wall=MS (default 200 s; the full suite
+// takes about 25 to 57 s on a desktop, depending on load). Each test also gets --test-timeout.
 // Exit code: the test run's; 124 when the wall limit was reached; 128 + n
 // after signal n.
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 
-const PER_TEST_MS = 60_000; // the slowest single test takes 13 to 17 s
-const DEFAULT_WALL_MS = 100_000;
+const PER_TEST_MS = 120_000; // the slowest single test takes 13 to 33 s
+const DEFAULT_WALL_MS = 200_000;
 const GRACE_MS = 2_000; // SIGTERM first, SIGKILL this long after
 const WATCHDOG = new URL('./watchdog.mjs', import.meta.url).href;
 

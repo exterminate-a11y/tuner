@@ -1,7 +1,7 @@
 // Offline support: precache the app's own files, serve them cache-first.
 // Bump CACHE when any precached file changes so clients pick up the new
 // version, then run: node tools/precache-hashes.mjs (test/static.test.mjs checks).
-const CACHE = 'tuner-v9';
+const CACHE = 'tuner-v10';
 const ASSETS = [
   './',
   './index.html',

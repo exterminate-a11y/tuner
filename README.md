@@ -24,7 +24,8 @@ Live at https://exterminate-a11y.github.io/tuner/
    tuner shows one of the two strings that are sounding (the louder one once
    it is clearly louder) or nothing, never a third string. When the two are
    about as loud, or their overtones overlap, the reading can be off (a few
-   cents for most pairs; up to about 25 cents for low E with G ringing), so
+   cents for most pairs; up to about 40 cents for low E with D or G
+   ringing), so
    let the other string die down (or mute it) for the final check.
    Low E with B or high E, and A with high E, are special: the higher string
    is an overtone of the lower one, so the lower string may be shown.
@@ -51,18 +52,18 @@ absolute threshold, parabolic interpolation) on a low-passed copy of a window
 of about 85 ms. That settles the octave. It then measures each partial's
 frequency from the spectrum and fits the string's inharmonicity, so it reports
 the fundamental (partial 1) even when the upper partials run sharp or the
-fundamental itself is weak (tested down to 40 dB below partial 2). Two
+fundamental itself is weak (tested down to 40 dB below partial 2, with
+partials 1 and 2 both 30 dB below partial 3, and through a steep low-cut). Two
 strings sounding together share a lower period; if the period found has no
-partial 1 of its own and either no partial 2 or a strong peak between its
-harmonics, it looks again for a shorter period and takes the most periodic
-one, the louder note. If the fit then lands far from a strong partial 1 while
-such a peak is present, another note's partials got in and nothing is
-reported. A median
-plus exponential smoother steadies the
-needle. On the synthetic test signals (every string, in tune and up to ±45
-cents off, with harmonics, inharmonicity up to B = 3e-4, bright spectra, a
-high-passed fundamental, noise and a decaying envelope) the detected pitch is
-within 1 cent.
+partial 1 of its own and either the pattern of two higher notes (no partial 2,
+and no partial 5 or 7) or a strong peak between its harmonics, it looks again
+for a shorter period and takes the most periodic one, the louder note. If the
+fit then lands far from a strong partial 1 while such a peak is present,
+another note's partials got in and nothing is reported. A median plus
+exponential smoother steadies the needle. On the synthetic test signals (every
+string, in tune and up to ±45 cents off, with harmonics, inharmonicity up to
+B = 3e-4, bright spectra, a high-passed fundamental, noise and a decaying
+envelope) the detected pitch is within 1 cent.
 
 ## Tests
 

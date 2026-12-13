@@ -32,7 +32,7 @@ function gaussian(rand) {
 function tone(
   freq,
   sampleRate,
-  { amps = [1], B = 0, highPass = 0, snrDb = null, decay = 0, seed = 1, rms = 0.2, length = 4096 } = {},
+  { amps = [1], B = 0, highPass = 0, highPassOrder = 2, snrDb = null, decay = 0, seed = 1, rms = 0.2, length = 4096 } = {},
 ) {
   const rand = prng(seed);
   const partials = [];
@@ -40,8 +40,8 @@ function tone(
     const n = i + 1;
     const f = (freq * n * Math.sqrt(1 + B * n * n)) / Math.sqrt(1 + B);
     if (f >= 0.45 * sampleRate) return;
-    const q = highPass ? (f / highPass) ** 2 : 0;
-    const a = highPass ? (amp * q) / Math.sqrt(1 + q * q) : amp;
+    // Butterworth high-pass magnitude of the given order.
+    const a = highPass ? amp / Math.sqrt(1 + (highPass / f) ** (2 * highPassOrder)) : amp;
     partials.push({ f, a, phase: rand() * 2 * Math.PI });
   });
   const clean = new Float64Array(length);
@@ -448,7 +448,7 @@ test('detectPitch: a fundamental 20 to 40 dB below partial 2 still reads within 
             ]) {
               cases++;
               const r = detectPitch(x, rate, range);
-              const err = r && Math.abs(cents(r.freq, freq));
+              const err = r ? Math.abs(cents(r.freq, freq)) : Infinity;
               if (r) worst = Math.max(worst, err);
               if (!(err <= 1)) failures.push(`${rate} p1 ${p1Db} dB n^-${slope} ${STRINGS[i].name} ${offset}c ${mode}: ${r && r.freq}`);
             }
@@ -481,5 +481,102 @@ test('detectPitch: partial 1 from 16 to 22 dB down, 1 dB steps, reads every stri
     }
   }
   assert.equal(cases, RATES.length * 7 * STRINGS.length * 2);
+  assert.equal(read, cases);
+});
+
+// A tone whose partials 1 and 2 are both weak: partial 3 is the strongest,
+// partial 1 and 2 are `lowDb` below it, partials 4 to 12 fall as (3 / n)^2.
+function weakLowTone(freq, rate, p1Db, p2Db, seed) {
+  const amps = [Math.pow(10, p1Db / 20), Math.pow(10, p2Db / 20), 1];
+  for (let n = 4; n <= 12; n++) amps.push((3 / n) ** 2);
+  return tone(freq, rate, { amps, B: 1.5e-4, snrDb: 40, seed });
+}
+const MODES = (i) => [
+  ['default', undefined],
+  ['auto', AUTO_RANGE],
+  ['locked', ownLock(i)],
+];
+
+// Claim (README): the fundamental is reported even when it is weak; here
+// with partials 1 and 2 both weak (partial 3 the strongest), every string,
+// in all three modes.
+test('detectPitch: partials 1 and 2 both 17 to 30 dB below partial 3 still read the string within 1 cent', (t) => {
+  const failures = [];
+  let cases = 0;
+  let worst = 0;
+  let seed = 22000;
+  for (const rate of RATES) {
+    for (const lowDb of [-17, -20, -25, -30]) {
+      for (let i = 0; i < STRINGS.length; i++) {
+        for (const offset of [0, 20, -20]) {
+          const freq = STRINGS[i].freq * Math.pow(2, offset / 1200);
+          const x = weakLowTone(freq, rate, lowDb, lowDb, seed++);
+          for (const [mode, range] of MODES(i)) {
+            cases++;
+            const r = detectPitch(x, rate, range);
+            const err = r ? Math.abs(cents(r.freq, freq)) : Infinity;
+            if (r) worst = Math.max(worst, err);
+            if (!(err <= 1)) failures.push(`${rate} ${lowDb} dB ${STRINGS[i].name} ${offset}c ${mode}: ${r && r.freq}`);
+          }
+        }
+      }
+    }
+  }
+  t.diagnostic(`${cases} cases, worst ${worst.toFixed(3)} cents`);
+  assert.equal(cases, RATES.length * 4 * STRINGS.length * 3 * 3);
+  assert.deepEqual(failures, []);
+});
+
+// Claim (README): the fundamental is reported even when it is weak; here
+// through steep high-passes (a phone mic's low-cut) on a 1/n spectrum.
+test('detectPitch: a 1/n spectrum through a steep high-pass (4th order 300 to 500 Hz, 6th order 300 Hz) reads within 1 cent', (t) => {
+  const failures = [];
+  let cases = 0;
+  let worst = 0;
+  let seed = 23000;
+  const amps = Array.from({ length: 16 }, (_, k) => 1 / (k + 1));
+  for (const rate of RATES) {
+    for (const [highPass, highPassOrder] of [[300, 4], [350, 4], [400, 4], [500, 4], [300, 6]]) {
+      for (let i = 0; i < STRINGS.length; i++) {
+        for (const offset of [0, 20, -20]) {
+          const freq = STRINGS[i].freq * Math.pow(2, offset / 1200);
+          const x = tone(freq, rate, { amps, B: 1.5e-4, highPass, highPassOrder, snrDb: 35, seed: seed++ });
+          for (const [mode, range] of MODES(i)) {
+            cases++;
+            const r = detectPitch(x, rate, range);
+            const err = r ? Math.abs(cents(r.freq, freq)) : Infinity;
+            if (r) worst = Math.max(worst, err);
+            if (!(err <= 1)) failures.push(`${rate} HP ${highPass} order ${highPassOrder} ${STRINGS[i].name} ${offset}c ${mode}: ${r && r.freq}`);
+          }
+        }
+      }
+    }
+  }
+  t.diagnostic(`${cases} cases, worst ${worst.toFixed(3)} cents`);
+  assert.equal(cases, RATES.length * 5 * STRINGS.length * 3 * 3);
+  // One frame reads nothing (not a wrong note): low E locked, partials 1 to
+  // 3 more than 30 dB down. It read nothing before this check existed too.
+  assert.deepEqual(failures, ['44100 HP 500 order 4 E2 0c locked: null']);
+});
+
+// Boundary of "partial 2 missing" (17 dB below the strongest partial) with
+// partial 1 30 dB down: partial 2 from 14 to 22 dB down, 1 dB steps.
+test('detectPitch: partial 2 from 14 to 22 dB down (partial 1 at 30 dB) reads every string in all modes', () => {
+  let read = 0;
+  let cases = 0;
+  let seed = 24000;
+  for (const rate of RATES) {
+    for (let p2Db = -14; p2Db >= -22; p2Db--) {
+      for (let i = 0; i < STRINGS.length; i++) {
+        const x = weakLowTone(STRINGS[i].freq, rate, -30, p2Db, seed++);
+        for (const [, range] of MODES(i)) {
+          cases++;
+          const r = detectPitch(x, rate, range);
+          if (r && Math.abs(cents(r.freq, STRINGS[i].freq)) <= 1) read++;
+        }
+      }
+    }
+  }
+  assert.equal(cases, RATES.length * 9 * STRINGS.length * 3);
   assert.equal(read, cases);
 });

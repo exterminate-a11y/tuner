@@ -442,7 +442,8 @@ function makeSpectrum(x, sampleRate) {
 // Fits partial 1 around YIN's estimate. Returns its frequency; null when the
 // estimate is a sub-octave of a single note or (with another note present)
 // the fit disagrees with a strong partial 1; LOOK_HIGHER when the estimate
-// has no partial 1 of its own and either no partial 2 or a stray peak.
+// has no partial 1 of its own and either the pattern of two higher notes
+// (no partial 2, and no partial 5 or 7) or a stray peak.
 function fitFundamental(spectrum, coarse) {
   const { y, mag, half, binHz, polishStep, topHz, sampleRate } = spectrum;
 
@@ -516,11 +517,14 @@ function fitFundamental(spectrum, coarse) {
     }
     return false;
   };
-  // No partial 1 is normal for one string (a phone mic loses low E's
-  // fundamental). It means the estimate is two strings' common period only
-  // together with no partial 2 either (E4 + B3 share 82.4 Hz, with partials
-  // 3 and 4) or a stray peak (D3 + E4 share 73.4 Hz: partial 4.5 is A4).
-  if (missing(1) && (missing(2) || strayPeak())) return LOOK_HIGHER;
+  // No partial 1 (or 2) is normal for one string: a phone mic loses low E's
+  // lowest partials. The estimate is two strings' common period only when
+  // partial 1 is missing and either partials 2 and 5 or 7 are missing, as
+  // one string always has 5 and 7 (E4 + B3 share 82.4 Hz, with partials 3,
+  // 4, 6, 8 and 9), or there is a stray peak (D3 + E4 share 73.4 Hz:
+  // partial 4.5 is A4).
+  const absent = (n) => !parts.some((p) => p.n === n && p.power >= MIN_PARTIAL_POWER * strongest);
+  if (missing(1) && ((missing(2) && (absent(5) || absent(7))) || strayPeak())) return LOOK_HIGHER;
   // If nearly all the power sits on every k-th partial, the true pitch is
   // k times higher and YIN picked a sub-octave: report nothing.
   for (let k = 2; k <= 4; k++) {

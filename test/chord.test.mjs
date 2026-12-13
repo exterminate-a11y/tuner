@@ -253,8 +253,9 @@ test('chord: every pair of open strings, both ways, auto and locked: one of the 
   assert.deepEqual(failures, []);
 });
 
-// Claim (README): a few cents off for most pairs, up to about 25 cents for
-// low E with G ringing (22 here; other signal models reach about 25).
+// Claim (README): a few cents off for most pairs, up to about 40 cents for
+// low E with D or G ringing (22 and 8 here; other signal models reach about
+// 40 and 33, the same before and after the two-string changes).
 // Accuracy of those readings: within 2 cents of the string read, except
 // where a partial of the other string lies within about two FFT bins of one
 // of its own (their peaks merge at this window length). Those pairs are

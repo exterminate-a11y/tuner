@@ -580,3 +580,51 @@ test('detectPitch: partial 2 from 14 to 22 dB down (partial 1 at 30 dB) reads ev
   assert.equal(cases, RATES.length * 9 * STRINGS.length * 3);
   assert.equal(read, cases);
 });
+
+// A pluck at 1/k of the string silences partial k (and its multiples):
+// partial n has amplitude |sin(n pi / k)| / n.
+function pluckAmps(k) {
+  return Array.from({ length: 16 }, (_, i) => Math.abs(Math.sin(((i + 1) * Math.PI) / k)) / (i + 1));
+}
+
+// Claim (README): the fundamental is reported even when it is weak; here a
+// pluck at 1/5 or 1/7 of the string (partial 5 or 7 silent) with partials 1
+// and 2 weak, set directly or by a steep low-cut, every string, all modes.
+test('detectPitch: plucks at 1/5 and 1/7 with weak partials 1 and 2 read the string within 1 cent', (t) => {
+  const failures = [];
+  let cases = 0;
+  let worst = 0;
+  let seed = 25000;
+  for (const rate of RATES) {
+    for (const k of [5, 7]) {
+      for (const shape of ['p1 -30 p2 -22', 'HP 400 order 4', 'HP 300 order 6']) {
+        for (let i = 0; i < STRINGS.length; i++) {
+          for (const offset of [0, 20, -20]) {
+            const freq = STRINGS[i].freq * Math.pow(2, offset / 1200);
+            const amps = pluckAmps(k);
+            let options = { amps, B: 1.5e-4, snrDb: 40, seed: seed++ };
+            if (shape === 'p1 -30 p2 -22') {
+              const top = Math.max(...amps);
+              amps[0] = top * Math.pow(10, -30 / 20);
+              amps[1] = top * Math.pow(10, -22 / 20);
+            } else {
+              const [, highPass, , order] = shape.split(' ');
+              options = { ...options, highPass: Number(highPass), highPassOrder: Number(order) };
+            }
+            const x = tone(freq, rate, options);
+            for (const [mode, range] of MODES(i)) {
+              cases++;
+              const r = detectPitch(x, rate, range);
+              const err = r ? Math.abs(cents(r.freq, freq)) : Infinity;
+              if (r) worst = Math.max(worst, err);
+              if (!(err <= 1)) failures.push(`${rate} 1/${k} ${shape} ${STRINGS[i].name} ${offset}c ${mode}: ${r && r.freq}`);
+            }
+          }
+        }
+      }
+    }
+  }
+  t.diagnostic(`${cases} cases, worst ${worst.toFixed(3)} cents`);
+  assert.equal(cases, RATES.length * 2 * 3 * STRINGS.length * 3 * 3);
+  assert.deepEqual(failures, []);
+});

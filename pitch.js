@@ -158,6 +158,7 @@ const SUBHARMONIC_SHARE = 0.15; // see fitFundamental
 // common subharmonic (82.4 Hz there) whose partials 3 and 4 are the two real
 // notes: YIN locks onto that period. See fitFundamental and detectPitch.
 const WEAK_PARTIAL = 0.02; // a partial more than 17 dB below the strongest counts as missing
+const ABSENT_PARTIAL = 0.01; // partials 5 and 7: more than 20 dB below counts as absent
 const STRAY_FROM = 1.25; // a stray peak is looked for from 1.25x the estimate ...
 const STRAY_TO = 6.5; // ... to 6.5x (inharmonicity moves partials little there),
 const STRAY_OFF = 0.25; // at least this far (in harmonics) from every harmonic,
@@ -457,7 +458,7 @@ function makeSpectrum(x, sampleRate) {
 // estimate is a sub-octave of a single note or (with another note present)
 // the fit disagrees with a strong partial 1; LOOK_HIGHER when the estimate
 // has no partial 1 of its own and either the pattern of two higher notes
-// (no partial 2, and no partial 5 or 7) or a stray peak.
+// (no partial 2, 5 or 7) or a stray peak.
 function fitFundamental(spectrum, coarse) {
   const { y, mag, half, binHz, polishStep, topHz, sampleRate } = spectrum;
 
@@ -531,12 +532,12 @@ function fitFundamental(spectrum, coarse) {
   };
   // No partial 1 (or 2) is normal for one string: a phone mic loses low E's
   // lowest partials. The estimate is two strings' common period only when
-  // partial 1 is missing and either partials 2 and 5 or 7 are missing, as
-  // one string always has 5 and 7 (E4 + B3 share 82.4 Hz, with partials 3,
-  // 4, 6, 8 and 9), or there is a stray peak (D3 + E4 share 73.4 Hz:
-  // partial 4.5 is A4).
-  const absent = (n) => !parts.some((p) => p.n === n && p.power >= MIN_PARTIAL_POWER * strongest);
-  if (missing(1) && ((missing(2) && (absent(5) || absent(7))) || strayPeak())) return LOOK_HIGHER;
+  // partial 1 is missing and either partials 2, 5 and 7 are all missing (E4
+  // + B3 share 82.4 Hz, with partials 3, 4, 6, 8 and 9; one string keeps at
+  // least one of 5 and 7, as a pluck can silence only one of them), or
+  // there is a stray peak (D3 + E4 share 73.4 Hz: partial 4.5 is A4).
+  const absent = (n) => !parts.some((p) => p.n === n && p.power >= ABSENT_PARTIAL * strongest);
+  if (missing(1) && ((missing(2) && absent(5) && absent(7)) || strayPeak())) return LOOK_HIGHER;
   // If nearly all the power sits on every k-th partial, the true pitch is
   // k times higher and YIN picked a sub-octave: report nothing.
   for (let k = 2; k <= 4; k++) {

@@ -68,8 +68,11 @@ envelope) the detected pitch is within 1 cent.
 ## Tests
 
 ```sh
-node --test
+npm test
 ```
+
+`npm test` runs the suite under a time-limited runner (`tools/run-tests.mjs`)
+that stops a stuck test and every process it started.
 
 Needs Node 22.2 or later. To regenerate the icons: `node tools/make-icons.mjs`.
 

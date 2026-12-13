@@ -69,7 +69,7 @@ for (const fps of [60, 120]) {
   });
 }
 
-// Boundaries (LS-19): the in-tune band edge, the hold time and the re-arm
+// Boundaries: the in-tune band edge, the hold time and the re-arm
 // edge, swept over the whole cents range that matters, both signs.
 test('confirm boundaries: fires iff |cents| <= IN_TUNE_CENTS held for exactly >= 500 ms', () => {
   let swept = 0;

@@ -367,17 +367,31 @@ function fft(re, im) {
   }
 }
 
-// Power of the windowed signal y at frequency f (Goertzel).
-function powerAt(y, sampleRate, f) {
-  const coeff = 2 * Math.cos((2 * Math.PI * f) / sampleRate);
-  let s1 = 0;
-  let s2 = 0;
+// Power of the windowed signal y at f - step, f and f + step (Goertzel; the
+// three run in one pass over y, which is faster than three passes).
+function powerAt3(y, sampleRate, f, step) {
+  const ca = 2 * Math.cos((2 * Math.PI * (f - step)) / sampleRate);
+  const cb = 2 * Math.cos((2 * Math.PI * f) / sampleRate);
+  const cc = 2 * Math.cos((2 * Math.PI * (f + step)) / sampleRate);
+  let a1 = 0;
+  let a2 = 0;
+  let b1 = 0;
+  let b2 = 0;
+  let c1 = 0;
+  let c2 = 0;
   for (let t = 0; t < y.length; t++) {
-    const s0 = y[t] + coeff * s1 - s2;
-    s2 = s1;
-    s1 = s0;
+    const v = y[t];
+    const a0 = v + ca * a1 - a2;
+    a2 = a1;
+    a1 = a0;
+    const b0 = v + cb * b1 - b2;
+    b2 = b1;
+    b1 = b0;
+    const c0 = v + cc * c1 - c2;
+    c2 = c1;
+    c1 = c0;
   }
-  return s1 * s1 + s2 * s2 - coeff * s1 * s2;
+  return [a1 * a1 + a2 * a2 - ca * a1 * a2, b1 * b1 + b2 * b2 - cb * b1 * b2, c1 * c1 + c2 * c2 - cc * c1 * c2];
 }
 
 // Weighted least squares of f_n^2 = p n^2 + q n^4 (that is, p = f0^2 and
@@ -468,9 +482,7 @@ function fitFundamental(spectrum, coarse) {
     let f = (k + (den < 0 ? (0.5 * (la - lc)) / den : 0)) * binHz;
     let power = 0;
     for (let pass = 0; pass < 2; pass++) {
-      const pa = powerAt(y, sampleRate, f - polishStep);
-      const pb = powerAt(y, sampleRate, f);
-      const pc = powerAt(y, sampleRate, f + polishStep);
+      const [pa, pb, pc] = powerAt3(y, sampleRate, f, polishStep);
       const d2 = pa - 2 * pb + pc;
       power = pb;
       if (!(d2 < 0)) break;

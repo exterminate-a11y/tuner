@@ -1,11 +1,14 @@
-import { STRINGS, detectPitch, analyse, createSmoother } from './pitch.js';
-import { AUTO_RANGE, LOCK_RANGE_SEMITONES } from './config.js';
+import { STRINGS, detectPitch, analyse, createSmoother, createTuneConfirm } from './pitch.js';
+import { AUTO_RANGE, LOCK_RANGE_SEMITONES, IN_TUNE_CENTS } from './config.js';
 
-const IN_TUNE_CENTS = 3;
 const DISPLAY_LIMIT_CENTS = 50;
+const CONFIRM_FLASH_MS = 400;
+const CONFIRM_VIBRATE_MS = 40;
+const RESUME_TIMEOUT_MS = 1500; // an AudioContext that will not run by then needs a tap
 const HOLD_MS = 700; // keep showing the last reading this long after the sound stops
 const MIN_FRAME_MS = 14; // analyse at most about 70 times a second
 const SWITCH_FRAMES = 2; // in auto mode, a different string must be heard this many frames in a row
+const CONFIRM_SWITCH_MS = 500; // auto mode: a new string counts for the confirmation once shown this long
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -21,9 +24,15 @@ const ui = {
   start: $('start'),
 };
 
-let audio = null; // { ctx, stream, analyser, buf } while running
+let audio = null; // { ctx, stream, analyser, buf } while the mic is open
+let wanted = false; // the user tapped Start and has not tapped Stop (survives a pause)
+let openToken = 0; // bumped by every close: an open that finds it changed gives up
+let openings = 0; // opens in progress
 let locked = null; // index into STRINGS, or null for auto
-let smoother = createSmoother();
+const smoother = createSmoother();
+const confirm = createTuneConfirm();
+const tuned = new Set(); // strings confirmed in tune this session
+let flashTimer = 0;
 let rafId = 0;
 let lastFrame = 0;
 let lastHeard = 0;
@@ -31,6 +40,8 @@ let farSeen = 0; // last time a clear pitch far from every string was heard (aut
 let shownIndex = null; // string on display while a note is held
 let pendingIndex = null; // auto mode: a different string heard ...
 let pendingCount = 0; // ... this many frames in a row
+let confirmIndex = null; // string the confirmation is following
+let otherSince = -1; // auto mode: since when another string has been shown, or -1
 let wakeLock = null;
 let wakeLockPending = false;
 
@@ -42,7 +53,7 @@ const stringButtons = STRINGS.map((s, i) => {
   b.type = 'button';
   b.className = 'string';
   b.setAttribute('aria-pressed', 'false');
-  b.setAttribute('aria-label', `Lock to string ${s.number}, ${s.name}`);
+  b.setAttribute('aria-label', stringLabel(i));
   const name = document.createElement('span');
   name.textContent = s.note;
   const num = document.createElement('span');
@@ -56,9 +67,46 @@ const stringButtons = STRINGS.map((s, i) => {
 
 ui.auto.addEventListener('click', () => setLock(null));
 
+function stringLabel(i) {
+  const s = STRINGS[i];
+  return `Lock to string ${s.number}, ${s.name}${tuned.has(i) ? ' (tuned)' : ''}`;
+}
+
+// Marks a string tuned (a check on its button) for the rest of the session.
+function markTuned(index) {
+  tuned.add(index);
+  stringButtons[index].classList.add('tuned');
+  stringButtons[index].setAttribute('aria-label', stringLabel(index));
+}
+
+function clearTuned() {
+  tuned.clear();
+  stringButtons.forEach((b, i) => {
+    b.classList.remove('tuned');
+    b.setAttribute('aria-label', stringLabel(i));
+  });
+}
+
+// One flash of the readout and one short vibration (where supported).
+function signalConfirmed() {
+  ui.readout.classList.remove('confirmed');
+  void ui.readout.offsetWidth; // restart the CSS animation
+  ui.readout.classList.add('confirmed');
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(() => ui.readout.classList.remove('confirmed'), CONFIRM_FLASH_MS);
+  if (typeof navigator.vibrate === 'function') {
+    try {
+      navigator.vibrate(CONFIRM_VIBRATE_MS);
+    } catch {
+      // No vibration available: the flash is enough.
+    }
+  }
+}
+
 function setLock(index) {
   locked = index;
   smoother.reset();
+  resetConfirm();
   shownIndex = null;
   pendingIndex = null;
   pendingCount = 0;
@@ -164,13 +212,42 @@ function frame(now) {
     pendingCount = 0;
     lastHeard = now;
     shownIndex = index;
-    showReading(index, smoother.update(cents, index, now));
+    const smoothed = smoother.update(cents, index, now);
+    showReading(index, smoothed);
+    // Held in tune long enough: confirm once (decided on the unrounded value).
+    if (followConfirm(index, now) && confirm.update(smoothed, index, now)) {
+      markTuned(index);
+      signalConfirmed();
+    }
   } else {
     // A clear pitch that is no string in auto mode gets a hint, not a reading.
     if (pitch && locked === null) farSeen = now;
     holdOrIdle(now);
   }
   if (!lastHeard) showFarHint(farSeen > 0 && now - farSeen <= HOLD_MS);
+}
+
+// Whether this frame's reading goes to the confirmation. A different string
+// (which re-arms it) is followed only once it has been shown for
+// CONFIRM_SWITCH_MS: a brief jump to another string and back is skipped, so
+// the same held note does not confirm twice.
+function followConfirm(index, now) {
+  if (confirmIndex === null || index === confirmIndex) {
+    confirmIndex = index;
+    otherSince = -1;
+    return true;
+  }
+  if (otherSince < 0) otherSince = now;
+  if (now - otherSince < CONFIRM_SWITCH_MS) return false;
+  confirmIndex = index;
+  otherSince = -1;
+  return true;
+}
+
+function resetConfirm() {
+  confirm.reset();
+  confirmIndex = null;
+  otherSince = -1;
 }
 
 // No usable reading this frame: keep the last one for HOLD_MS, then go idle.
@@ -196,6 +273,7 @@ function goIdle(hint) {
   pendingIndex = null;
   pendingCount = 0;
   smoother.reset();
+  resetConfirm();
   showIdle(hint);
 }
 
@@ -222,7 +300,107 @@ function micErrorText(err) {
   }
 }
 
-async function start() {
+// Opens the mic and audio graph. Throws on failure, after undoing whatever it
+// set up. Returns false, also after undoing, if it was superseded while
+// waiting (Stop, Start again, or the page hidden: see openToken), whether it
+// then succeeded or failed.
+const SUPERSEDED = new Error('superseded');
+
+async function openAudio() {
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  const token = ++openToken;
+  const current = () => token === openToken && wanted && document.visibilityState === 'visible';
+  openings++;
+  let ctx = null;
+  let stream = null;
+  try {
+    // Create the AudioContext before any await, so a tap on Start lets it run.
+    ctx = new AudioCtx();
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      video: false,
+    });
+    if (!current()) throw SUPERSEDED; // undo quietly
+    if (ctx.state !== 'running') {
+      const running = ctx.resume().then(() => true);
+      const late = new Promise((resolve) => setTimeout(() => resolve(false), RESUME_TIMEOUT_MS));
+      if (!(await Promise.race([running, late]))) throw new Error('AudioContextNotRunning');
+      if (!current()) throw SUPERSEDED;
+    }
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = windowSize(ctx.sampleRate);
+    ctx.createMediaStreamSource(stream).connect(analyser);
+    const opened = { ctx, stream, analyser, buf: new Float32Array(analyser.fftSize) };
+    for (const track of stream.getAudioTracks()) {
+      track.addEventListener('ended', () => {
+        if (audio !== opened) return;
+        if (document.visibilityState === 'hidden') {
+          pause();
+          return;
+        }
+        userStop();
+        showMessage('The microphone was disconnected. Tap Start to try again.');
+      });
+    }
+    audio = opened;
+    return true;
+  } catch (err) {
+    if (stream) for (const track of stream.getTracks()) track.stop();
+    if (ctx) ctx.close().catch(() => {});
+    // An open that was superseded (Stop, Start again, or hidden) while it
+    // waited has no say any more: whatever it failed with, it just gives up,
+    // without touching the current state or the message.
+    if (err === SUPERSEDED || !current()) return false;
+    throw err;
+  } finally {
+    openings--;
+  }
+}
+
+// Stops the mic and audio graph (if open) and cancels any open in progress.
+function closeAudio() {
+  openToken++;
+  cancelAnimationFrame(rafId);
+  if (audio) {
+    for (const track of audio.stream.getTracks()) track.stop();
+    audio.ctx.close().catch(() => {});
+    audio = null;
+  }
+  releaseWakeLock();
+}
+
+function showRunning(running) {
+  ui.start.textContent = running ? 'Stop' : 'Start';
+  ui.start.classList.toggle('running', running);
+}
+
+// Opens audio and starts the frame loop; on failure goes back to the stopped
+// state with Start enabled. `failText` gives the message for an error.
+async function run(failText) {
+  let ok;
+  try {
+    ok = await openAudio();
+  } catch (err) {
+    wanted = false;
+    closeAudio();
+    showRunning(false);
+    goIdle('Tap Start, then play a string');
+    showMessage(failText(err));
+    return;
+  }
+  if (!ok) {
+    // Superseded (Stop, or hidden). If the page has since become visible
+    // again while this open was still pending, resume() skipped; do it now.
+    if (document.visibilityState === 'visible') resume();
+    return;
+  }
+  showRunning(true);
+  goIdle('Play a string'); // also resets the smoother and the confirmation
+  requestWakeLock();
+  rafId = requestAnimationFrame(frame);
+}
+
+async function userStart() {
   showMessage('');
   if (!window.isSecureContext) {
     showMessage('The microphone needs a secure (https) page. Open the tuner from its https address.');
@@ -233,57 +411,36 @@ async function start() {
     showMessage('This browser cannot use the microphone. Try a current version of Chrome.');
     return;
   }
+  wanted = true;
+  clearTuned(); // a new session
   ui.start.disabled = true;
-  let ctx = null;
-  let stream = null;
-  try {
-    // Create the AudioContext inside the tap, before any await, so Android lets it run.
-    ctx = new AudioCtx();
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-      video: false,
-    });
-    if (ctx.state === 'suspended') await ctx.resume();
-    const analyser = ctx.createAnalyser();
-    analyser.fftSize = windowSize(ctx.sampleRate);
-    ctx.createMediaStreamSource(stream).connect(analyser);
-    for (const track of stream.getAudioTracks()) {
-      track.addEventListener('ended', () => {
-        stop();
-        showMessage('The microphone was disconnected. Tap Start to try again.');
-      });
-    }
-    audio = { ctx, stream, analyser, buf: new Float32Array(analyser.fftSize) };
-  } catch (err) {
-    // Anything failing, before or after permission: undo what was set up.
-    if (stream) for (const track of stream.getTracks()) track.stop();
-    if (ctx) ctx.close().catch(() => {});
-    audio = null;
-    ui.start.disabled = false;
-    showMessage(micErrorText(err));
-    return;
-  }
+  showRunning(true);
+  await run(micErrorText);
   ui.start.disabled = false;
-  ui.start.textContent = 'Stop';
-  ui.start.classList.add('running');
-  goIdle('Play a string');
-  requestWakeLock();
-  rafId = requestAnimationFrame(frame);
 }
 
-function stop() {
-  if (!audio) return;
-  cancelAnimationFrame(rafId);
-  for (const track of audio.stream.getTracks()) track.stop();
-  audio.ctx.close().catch(() => {});
-  audio = null;
-  releaseWakeLock();
-  ui.start.textContent = 'Start';
-  ui.start.classList.remove('running');
+function userStop() {
+  wanted = false;
+  closeAudio();
+  clearTuned();
+  showRunning(false);
   goIdle('Tap Start, then play a string');
 }
 
-ui.start.addEventListener('click', () => (audio ? stop() : start()));
+// Page hidden: release the mic, audio and wake lock, but remember that the
+// user wants to tune, so it resumes when the page is visible again.
+function pause() {
+  closeAudio();
+  goIdle(wanted ? 'Paused' : 'Tap Start, then play a string');
+}
+
+function resume() {
+  if (!wanted || audio || openings > 0) return;
+  showMessage('');
+  run((err) => (err && err.name === 'NotAllowedError' ? micErrorText(err) : 'Tap Start to resume.'));
+}
+
+ui.start.addEventListener('click', () => (wanted ? userStop() : userStart()));
 
 // ---------------------------------------------------------------------------
 // Keep the screen on while tuning (where the browser supports it).
@@ -316,9 +473,11 @@ function releaseWakeLock() {
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (!audio || document.visibilityState !== 'visible') return;
-  requestWakeLock();
-  if (audio.ctx.state === 'suspended') audio.ctx.resume().catch(() => {});
+  if (document.visibilityState === 'hidden') {
+    if (wanted) pause();
+  } else {
+    resume();
+  }
 });
 
 // ---------------------------------------------------------------------------

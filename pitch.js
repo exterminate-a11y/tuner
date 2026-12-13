@@ -6,12 +6,15 @@
 //   detectPitch(samples, sampleRate, options?) -> { freq, clarity } | null
 //   analyse(freq, lockedIndex?)  -> { index, cents } | null (auto mode, over a semitone off)
 //   createSmoother(options?)     -> { update(cents, key, timeMs), reset(options?) }
-//     (the options objects of createSmoother and reset take no keys yet)
+//   createTuneConfirm(options?)  -> { update(cents, key, timeMs) -> boolean, reset(options?) }
+//     (these options objects take no keys yet)
 //
 // Every argument is validated; an invalid value throws a TypeError or
 // RangeError. An error thrown by a caller-supplied getter or Proxy trap while
 // an options object is read propagates unchanged. Only null and undefined
 // mean "not given".
+
+import { IN_TUNE_CENTS } from './config.js';
 
 const A4 = 440;
 const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
@@ -594,6 +597,69 @@ export function createSmoother(options) {
     } // else: a jump may be starting; hold the value until it is confirmed
     lastTime = timeMs;
     return value;
+  }
+
+  return { update, reset };
+}
+
+// ---------------------------------------------------------------------------
+// In-tune confirmation: update() returns true exactly once per "in-tune
+// episode", when the reading has stayed within IN_TUNE_CENTS (unrounded) for
+// CONFIRM_HOLD_MS. In tune means continuously: a reading outside the band, or
+// a gap of more than GAP_RESET_MS between updates, restarts the wait. After
+// firing it re-arms only when the reading goes beyond REARM_CENTS (so jitter
+// just outside the band does not fire it twice), when the string (key)
+// changes, or on reset() (the app calls it when the note goes idle).
+
+const CONFIRM_HOLD_MS = 500;
+const REARM_CENTS = 5;
+
+export function createTuneConfirm(options) {
+  readOpts('options', options, {});
+  let key = -1;
+  let armed = true;
+  let inSince = -1; // time the current in-tune run started, or -1
+  let lastTime = -1;
+
+  function reset(options) {
+    readOpts('options', options, {});
+    key = -1;
+    armed = true;
+    inSince = -1;
+    lastTime = -1;
+  }
+
+  function update(cents, stringIndex, timeMs) {
+    checkNumber('cents', cents, -1e6, 1e6);
+    checkIndex('key', stringIndex);
+    checkNumber('timeMs', timeMs, 0, Number.MAX_SAFE_INTEGER);
+    if (lastTime >= 0 && timeMs < lastTime) {
+      throw new RangeError(`timeMs went backwards (${timeMs} < ${lastTime})`);
+    }
+    if (stringIndex !== key) {
+      key = stringIndex;
+      armed = true;
+      inSince = -1;
+    } else if (lastTime >= 0 && timeMs - lastTime > GAP_RESET_MS) {
+      inSince = -1;
+    }
+    lastTime = timeMs;
+    const size = Math.abs(cents);
+    if (!armed) {
+      if (size > REARM_CENTS) armed = true;
+      return false;
+    }
+    if (size > IN_TUNE_CENTS) {
+      inSince = -1;
+      return false;
+    }
+    if (inSince < 0) inSince = timeMs;
+    if (timeMs - inSince >= CONFIRM_HOLD_MS) {
+      armed = false;
+      inSince = -1;
+      return true;
+    }
+    return false;
   }
 
   return { update, reset };

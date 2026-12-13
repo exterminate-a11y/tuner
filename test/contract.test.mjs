@@ -86,13 +86,17 @@ const SPEC = {
       { name: 'lockedIndex', optional: true, good: () => 2, validBad: ['0'], extraBad: () => [6, 1.5] },
     ],
   },
+  createTuneConfirm: {
+    kind: 'function',
+    args: [{ name: 'options', optional: true, good: () => ({}), validBad: ['{}'], options: {} }],
+  },
   createSmoother: {
     kind: 'function',
     args: [{ name: 'options', optional: true, good: () => ({}), validBad: ['{}'], options: {} }],
   },
 };
 
-// Methods of the object createSmoother returns, specced the same way.
+// Methods of the objects createSmoother and createTuneConfirm return.
 const SMOOTHER_SPEC = {
   update: [
     { name: 'cents', good: () => 3, validBad: ['0', '42', '-1'], extraBad: () => [1e7] },
@@ -169,17 +173,21 @@ for (const [name, spec] of Object.entries(SPEC)) {
   });
 }
 
-test('createSmoother result: exactly update and reset, each with every argument swept', (t) => {
-  const s = pitch.createSmoother();
-  assert.deepEqual(Object.keys(s).sort(), Object.keys(SMOOTHER_SPEC).sort());
-  let checked = 0;
-  for (const [name, args] of Object.entries(SMOOTHER_SPEC)) {
-    assert.equal(args.length, s[name].length, `${name} spec covers every declared parameter`);
-    // A fresh smoother per call, so time ordering never interferes.
-    checked += sweep(name, (...a) => pitch.createSmoother()[name](...a), args);
-  }
-  t.diagnostic(`${checked} rejecting calls checked`);
-});
+// The objects createSmoother and createTuneConfirm return have the same
+// methods and argument specs (SMOOTHER_SPEC).
+for (const factory of ['createSmoother', 'createTuneConfirm']) {
+  test(`${factory} result: exactly update and reset, each with every argument swept`, (t) => {
+    const s = pitch[factory]();
+    assert.deepEqual(Object.keys(s).sort(), Object.keys(SMOOTHER_SPEC).sort());
+    let checked = 0;
+    for (const [name, args] of Object.entries(SMOOTHER_SPEC)) {
+      assert.equal(args.length, s[name].length, `${name} spec covers every declared parameter`);
+      // A fresh object per call, so time ordering never interferes.
+      checked += sweep(name, (...a) => pitch[factory]()[name](...a), args);
+    }
+    t.diagnostic(`${checked} rejecting calls checked`);
+  });
+}
 
 test('detectPitch: option combinations that conflict are rejected', () => {
   const x = sine(4096);

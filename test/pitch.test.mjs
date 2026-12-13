@@ -412,3 +412,74 @@ test('pitch.js uses no browser globals', () => {
     assert.ok(!new RegExp(`\\b${name}\\b`).test(src), name);
   }
 });
+
+// A fundamental far below partial 2 (a small phone mic loses low E's
+// partial 1). Partial n >= 2 at (n / 2)^-slope of partial 2, partial 1 at
+// `p1Db` relative to partial 2, B = 1.5e-4.
+function weakTone(freq, rate, p1Db, slope, seed) {
+  const amps = [Math.pow(10, p1Db / 20)];
+  for (let n = 2; n <= 12; n++) amps.push(Math.pow(n / 2, -slope));
+  return tone(freq, rate, { amps, B: 1.5e-4, seed });
+}
+const ownLock = (i) => ({
+  minFreq: STRINGS[i].freq * Math.pow(2, -LOCK_RANGE_SEMITONES / 12),
+  maxFreq: STRINGS[i].freq * Math.pow(2, LOCK_RANGE_SEMITONES / 12),
+});
+
+// Claim (README): the fundamental is reported even when it is weak; here
+// down to 40 dB below partial 2, with upper partials falling as n^-0.8 to
+// n^-2, every string, in all three modes.
+test('detectPitch: a fundamental 20 to 40 dB below partial 2 still reads within 1 cent, auto and locked', (t) => {
+  const failures = [];
+  let cases = 0;
+  let worst = 0;
+  let seed = 20000;
+  for (const rate of RATES) {
+    for (const p1Db of [-20, -22, -26, -32, -40]) {
+      for (const slope of [0.8, 1, 1.5, 2]) {
+        for (let i = 0; i < STRINGS.length; i++) {
+          for (const offset of [0, 20, -20]) {
+            const freq = STRINGS[i].freq * Math.pow(2, offset / 1200);
+            const x = weakTone(freq, rate, p1Db, slope, seed++);
+            for (const [mode, range] of [
+              ['default', undefined],
+              ['auto', AUTO_RANGE],
+              ['locked', ownLock(i)],
+            ]) {
+              cases++;
+              const r = detectPitch(x, rate, range);
+              const err = r && Math.abs(cents(r.freq, freq));
+              if (r) worst = Math.max(worst, err);
+              if (!(err <= 1)) failures.push(`${rate} p1 ${p1Db} dB n^-${slope} ${STRINGS[i].name} ${offset}c ${mode}: ${r && r.freq}`);
+            }
+          }
+        }
+      }
+    }
+  }
+  t.diagnostic(`${cases} cases, worst ${worst.toFixed(3)} cents`);
+  assert.equal(cases, RATES.length * 5 * 4 * STRINGS.length * 3 * 3);
+  assert.deepEqual(failures, []);
+});
+
+// Boundary of "partial 1 missing" (17 dB below the strongest partial): the
+// levels around it, 1 dB apart, all read the string.
+test('detectPitch: partial 1 from 16 to 22 dB down, 1 dB steps, reads every string in auto and locked', () => {
+  let read = 0;
+  let cases = 0;
+  let seed = 21000;
+  for (const rate of RATES) {
+    for (const p1Db of [-16, -17, -18, -19, -20, -21, -22]) {
+      for (let i = 0; i < STRINGS.length; i++) {
+        const x = weakTone(STRINGS[i].freq, rate, p1Db, 1, seed++);
+        for (const range of [AUTO_RANGE, ownLock(i)]) {
+          cases++;
+          const r = detectPitch(x, rate, range);
+          if (r && Math.abs(cents(r.freq, STRINGS[i].freq)) <= 1) read++;
+        }
+      }
+    }
+  }
+  assert.equal(cases, RATES.length * 7 * STRINGS.length * 2);
+  assert.equal(read, cases);
+});

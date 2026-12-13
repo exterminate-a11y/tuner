@@ -122,6 +122,7 @@ test('chord: E4 with B3 ringing reads E4 within 2 cents (or nothing), never E2 o
   let cases = 0;
   let worst = 0;
   let worstOnset = 0;
+  const autoE4 = Object.fromEntries(LEVELS.map((l) => [l, 0]));
   let seed = 1;
   const SCENES = {
     // E4 plucked on top of a ringing B3, at the start of the frame or halfway.
@@ -154,6 +155,7 @@ test('chord: E4 with B3 ringing reads E4 within 2 cents (or nothing), never E2 o
                   }
                   const i = Math.abs(cents(r.freq, STRINGS[E4].freq)) <= 50 ? E4 : B3;
                   counts[STRINGS[i].name]++;
+                  if (i === E4 && mode === 'auto' && onset === 0) autoE4[level]++;
                   const err = Math.abs(cents(r.freq, STRINGS[i].freq));
                   if (onset === 0) {
                     worst = Math.max(worst, err);
@@ -173,8 +175,10 @@ test('chord: E4 with B3 ringing reads E4 within 2 cents (or nothing), never E2 o
   t.diagnostic(`${cases} cases: ${JSON.stringify(counts)}, worst ${worst.toFixed(2)} cents (onset frames ${worstOnset.toFixed(2)})`);
   assert.equal(cases, RATES.length * 3 * INHARMONICITY.length * 3 * LEVELS.length * 2 * 3);
   assert.deepEqual(failures, []);
-  // With E4 at least 6 dB louder it must actually be read, not just avoided.
-  assert.ok(counts.E4 > cases / 2, `E4 read in only ${counts.E4} of ${cases}`);
+  // E4 must actually be read, not just avoided: in auto mode, in every
+  // whole frame with B3 3 or 6 dB down, and in 32 of 48 at 10 dB down (the
+  // rest give nothing).
+  assert.deepEqual(autoE4, { 0: 0, '-3': 48, '-6': 48, '-10': 32 });
 });
 
 // Every pair of open strings, generated from STRINGS, at each level in both
@@ -249,8 +253,8 @@ test('chord: every pair of open strings, both ways, auto and locked: one of the 
   assert.deepEqual(failures, []);
 });
 
-// Claim (README): a few cents off for most pairs, up to about 22 cents for
-// low E with G ringing.
+// Claim (README): a few cents off for most pairs, up to about 25 cents for
+// low E with G ringing (22 here; other signal models reach about 25).
 // Accuracy of those readings: within 2 cents of the string read, except
 // where a partial of the other string lies within about two FFT bins of one
 // of its own (their peaks merge at this window length). Those pairs are

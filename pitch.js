@@ -157,8 +157,11 @@ const SUBHARMONIC_SHARE = 0.15; // see fitFundamental
 // Two strings sounding together (B3 still ringing when E4 is plucked) have a
 // common subharmonic (82.4 Hz there) whose partials 3 and 4 are the two real
 // notes: YIN locks onto that period. See fitFundamental and detectPitch.
-const WEAK_PARTIAL = 0.01; // a partial more than 20 dB below the strongest counts as missing
-const COMMON_SUBHARMONIC_SHARE = 0.15; // power off two series p*n, q*n (p, q >= 2) below this share
+const WEAK_PARTIAL = 0.02; // a partial more than 17 dB below the strongest counts as missing
+const STRAY_FROM = 1.25; // a stray peak is looked for from 1.25x the estimate ...
+const STRAY_TO = 6.5; // ... to 6.5x (inharmonicity moves partials little there),
+const STRAY_OFF = 0.25; // at least this far (in harmonics) from every harmonic,
+const STRAY_POWER = 0.05; // and within 13 dB of the strongest partial
 const RETRY_ABOVE = 1.25; // a retry only looks for periods this much shorter
 const MAX_RETRIES = 2;
 const RETRY_MAX_APERIODICITY = 0.6; // the other note keeps the louder one's dip shallow
@@ -206,9 +209,8 @@ export function detectPitch(samples, sampleRate, options) {
   const D = Math.max(1, Math.floor(sampleRate / (YIN_RATE_PER_MAX_FREQ * maxFreq)));
   const z = D === 1 ? x : lowPassDecimate(x, D);
   const spectrum = makeSpectrum(x, sampleRate);
-  // When the period YIN finds has no partial 1 of its own and its partials
-  // are those of other notes (a common subharmonic of two strings, or a
-  // sub-octave), look again for a shorter period only. A retry takes the
+  // When the period YIN finds is a common period of two strings (see
+  // fitFundamental), look again for a shorter period only. A retry takes the
   // deepest dip, as the louder note's period is the most periodic one left.
   let lowest = minFreq;
   for (let retry = 0; retry <= MAX_RETRIES; retry++) {
@@ -438,9 +440,9 @@ function makeSpectrum(x, sampleRate) {
 }
 
 // Fits partial 1 around YIN's estimate. Returns its frequency; null when the
-// estimate is a sub-octave of a single note or the fit disagrees with a strong
-// partial 1; LOOK_HIGHER when the estimate has no partial 1 (or 2) of its own
-// and its partials belong to notes higher up.
+// estimate is a sub-octave of a single note or (with another note present)
+// the fit disagrees with a strong partial 1; LOOK_HIGHER when the estimate
+// has no partial 1 of its own and either no partial 2 or a stray peak.
 function fitFundamental(spectrum, coarse) {
   const { y, mag, half, binHz, polishStep, topHz, sampleRate } = spectrum;
 
@@ -500,38 +502,40 @@ function fitFundamental(spectrum, coarse) {
   if (parts.length === 0) return null;
   const total = parts.reduce((sum, p) => sum + p.power, 0);
   const strongest = Math.max(...parts.map((p) => p.power));
-  // A missing partial 1 alone is normal (a phone mic loses low E's
-  // fundamental); it matters only together with the patterns below.
   const missing = (n) => !parts.some((p) => p.n === n && p.power >= WEAK_PARTIAL * strongest);
-  const noFirst = missing(1);
-  // Neither partial 1 nor 2: no note sits at this estimate.
-  if (noFirst && missing(2)) return LOOK_HIGHER;
+  // A spectral peak within 13 dB of the strongest partial that sits between
+  // two harmonics of the estimate: a note whose period is not a multiple of
+  // the estimate's.
+  const strayPeak = () => {
+    const kLo = Math.ceil((STRAY_FROM * coarse) / binHz);
+    const kHi = Math.min(half - 1, Math.floor((STRAY_TO * coarse) / binHz));
+    for (let k = kLo; k <= kHi; k++) {
+      if (!(mag[k] >= mag[k - 1] && mag[k] > mag[k + 1] && mag[k] >= STRAY_POWER * strongest)) continue;
+      const h = (k * binHz) / coarse;
+      if (Math.abs(h - Math.round(h)) > STRAY_OFF) return true;
+    }
+    return false;
+  };
+  // No partial 1 is normal for one string (a phone mic loses low E's
+  // fundamental). It means the estimate is two strings' common period only
+  // together with no partial 2 either (E4 + B3 share 82.4 Hz, with partials
+  // 3 and 4) or a stray peak (D3 + E4 share 73.4 Hz: partial 4.5 is A4).
+  if (missing(1) && (missing(2) || strayPeak())) return LOOK_HIGHER;
   // If nearly all the power sits on every k-th partial, the true pitch is
-  // k times higher and YIN picked a sub-octave: report nothing, or look
-  // higher if partial 1 is missing too (another note may be there).
+  // k times higher and YIN picked a sub-octave: report nothing.
   for (let k = 2; k <= 4; k++) {
     const off = parts.reduce((sum, p) => sum + (p.n % k === 0 ? 0 : p.power), 0);
-    if (off < SUBHARMONIC_SHARE * total) return noFirst ? LOOK_HIGHER : null;
-  }
-  // Two notes at p and q times the estimate (p, q >= 2), with no partial 1:
-  // the estimate is their common subharmonic, not a note.
-  if (noFirst) {
-    for (let p = 2; p < MAX_PARTIALS; p++) {
-      for (let q = p + 1; q <= MAX_PARTIALS; q++) {
-        const off = parts.reduce((sum, r) => sum + (r.n % p === 0 || r.n % q === 0 ? 0 : r.power), 0);
-        if (off < COMMON_SUBHARMONIC_SHARE * total) return LOOK_HIGHER;
-      }
-    }
+    if (off < SUBHARMONIC_SHARE * total) return null;
   }
   const f1 = solveModel(parts.filter((p) => p.power >= MIN_PARTIAL_POWER * strongest)).f1;
-  // A strong partial 1 that the fit lands far from means another note's
-  // partials were caught in the search windows: report nothing.
+  // A strong partial 1 that the fit lands far from, with a stray peak, means
+  // another note's partials were caught in the search windows: report nothing.
   const own = parts.find((p) => p.n === 1);
   const tolerance = Math.max(
     f1 * (Math.pow(2, CHECK_FIRST_CENTS / 1200) - 1),
     (CHECK_FIRST_BINS * sampleRate) / y.length,
   );
-  if (own && own.power >= CHECK_FIRST_POWER * strongest && Math.abs(f1 - own.f) > tolerance) return null;
+  if (own && own.power >= CHECK_FIRST_POWER * strongest && Math.abs(f1 - own.f) > tolerance && strayPeak()) return null;
   return f1;
 }
 

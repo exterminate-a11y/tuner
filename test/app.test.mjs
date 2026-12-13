@@ -1,0 +1,373 @@
+// Drives app.js in Node with a small fake DOM and fake audio/mic APIs, to
+// check the session behaviour the README describes: in-tune confirmation,
+// per-string checks, and pausing while the page is hidden.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { STRINGS } from '../pitch.js';
+
+class FakeElement {
+  constructor(id = '') {
+    this.id = id;
+    this.textContent = '';
+    this.hidden = false;
+    this.disabled = false;
+    this.style = {};
+    this.attrs = {};
+    this.children = [];
+    this.listeners = {};
+    this.classes = new Set();
+    this.classList = {
+      add: (...c) => c.forEach((x) => this.classes.add(x)),
+      remove: (...c) => c.forEach((x) => this.classes.delete(x)),
+      contains: (c) => this.classes.has(c),
+      toggle: (c, force) => {
+        const on = force === undefined ? !this.classes.has(c) : Boolean(force);
+        if (on) this.classes.add(c);
+        else this.classes.delete(c);
+        return on;
+      },
+    };
+  }
+  set className(v) {
+    this.classes = new Set(String(v).split(/\s+/).filter(Boolean));
+  }
+  get className() {
+    return [...this.classes].join(' ');
+  }
+  get offsetWidth() {
+    return 0;
+  }
+  setAttribute(k, v) {
+    this.attrs[k] = String(v);
+  }
+  getAttribute(k) {
+    return this.attrs[k];
+  }
+  append(...c) {
+    this.children.push(...c);
+  }
+  addEventListener(type, fn) {
+    (this.listeners[type] ??= []).push(fn);
+  }
+  click() {
+    for (const fn of this.listeners.click ?? []) fn();
+  }
+}
+
+// A deferred promise the test resolves or rejects by hand.
+function deferred() {
+  const d = { settled: false };
+  d.promise = new Promise((res, rej) => {
+    d.resolve = (v) => {
+      d.settled = true;
+      res(v);
+    };
+    d.reject = (e) => {
+      d.settled = true;
+      rej(e);
+    };
+  });
+  return d;
+}
+
+const tick = () => new Promise((r) => setImmediate(r));
+const settle = async () => {
+  for (let i = 0; i < 10; i++) await tick();
+};
+
+let instance = 0;
+
+// Installs fresh fakes, loads a fresh app.js, and returns handles to drive it.
+async function boot({ ctxRuns = true } = {}) {
+  const els = {};
+  const byId = (id) => (els[id] ??= new FakeElement(id));
+  const docListeners = {};
+  const env = {
+    visibility: 'visible',
+    gumCalls: [], // one deferred per getUserMedia call
+    streams: [],
+    contexts: [],
+    wakeLocks: [], // { released }
+    vibrations: [],
+    raf: null,
+    tone: null, // frequency the fake mic hears, or null for silence
+  };
+  globalThis.document = {
+    getElementById: byId,
+    createElement: () => new FakeElement(),
+    addEventListener: (t, fn) => (docListeners[t] ??= []).push(fn),
+    get visibilityState() {
+      return env.visibility;
+    },
+  };
+  class FakeAudioContext {
+    constructor() {
+      this.sampleRate = 48000;
+      this.state = ctxRuns ? 'running' : 'suspended';
+      this.closed = false;
+      env.contexts.push(this);
+    }
+    resume() {
+      return ctxRuns ? Promise.resolve() : new Promise(() => {}); // never runs without a tap
+    }
+    close() {
+      this.closed = true;
+      this.state = 'closed';
+      return Promise.resolve();
+    }
+    createAnalyser() {
+      return {
+        fftSize: 2048,
+        getFloatTimeDomainData(buf) {
+          for (let i = 0; i < buf.length; i++) {
+            buf[i] = env.tone ? 0.3 * Math.sin((2 * Math.PI * env.tone * i) / 48000) : 0;
+          }
+        },
+      };
+    }
+    createMediaStreamSource() {
+      return { connect() {} };
+    }
+  }
+  globalThis.window = { isSecureContext: true, AudioContext: FakeAudioContext };
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      mediaDevices: {
+        getUserMedia: () => {
+          const d = deferred();
+          env.gumCalls.push(d);
+          return d.promise;
+        },
+      },
+      wakeLock: {
+        request: async () => {
+          const lock = { released: false, addEventListener() {}, release: async () => (lock.released = true) };
+          env.wakeLocks.push(lock);
+          return lock;
+        },
+      },
+      vibrate: (ms) => env.vibrations.push(ms),
+    },
+  });
+  globalThis.requestAnimationFrame = (fn) => {
+    env.raf = fn;
+    return 1;
+  };
+  globalThis.cancelAnimationFrame = () => {
+    env.raf = null;
+  };
+  await import(`../app.js?instance=${++instance}`);
+
+  const api = {
+    env,
+    el: byId,
+    stringButtons: byId('strings').children,
+    // The getUserMedia call still waiting for an answer (there must be one).
+    pending() {
+      const open = env.gumCalls.filter((d) => !d.settled);
+      assert.equal(open.length, 1, `expected one pending mic request, found ${open.length}`);
+      return open[0];
+    },
+    // Grants the pending getUserMedia call with a new fake stream.
+    async grant() {
+      const call = api.pending();
+      const stream = { stopped: false, getTracks: () => [track], getAudioTracks: () => [track] };
+      const track = { stop: () => (stream.stopped = true), addEventListener() {} };
+      env.streams.push(stream);
+      call.resolve(stream);
+      await settle();
+      return stream;
+    },
+    async deny(name) {
+      const err = new Error(name);
+      err.name = name;
+      api.pending().reject(err);
+      await settle();
+    },
+    async setVisible(visible) {
+      env.visibility = visible ? 'visible' : 'hidden';
+      for (const fn of docListeners.visibilitychange ?? []) fn();
+      await settle();
+    },
+    // Runs animation frames every 1000/fps ms from t0 for ms.
+    frames(t0, ms, fps = 60) {
+      let t = t0;
+      for (; t < t0 + ms; t += 1000 / fps) if (env.raf) env.raf(t);
+      return t;
+    },
+    micOpen() {
+      return env.streams.some((s) => !s.stopped);
+    },
+    running() {
+      return api.el('start').textContent === 'Stop';
+    },
+  };
+  return api;
+}
+
+async function startTuner(app) {
+  app.el('start').click();
+  await settle();
+  await app.grant();
+  return app;
+}
+
+// Claim (README): holding a string in tune for about half a second flashes
+// the readout and vibrates once, and ticks that string's button.
+test('app: a string held in tune confirms once (flash, one vibration) and gets a check', async () => {
+  const app = await startTuner(await boot());
+  app.env.tone = STRINGS[1].freq; // A2, in tune
+  let t = app.frames(1000, 300);
+  assert.equal(app.env.vibrations.length, 0, 'not before about half a second');
+  t = app.frames(t, 3000);
+  assert.deepEqual(app.env.vibrations, [40], 'exactly one vibration while held');
+  assert.ok(app.el('readout').classes.has('confirmed'), 'the readout flashes');
+  assert.ok(app.stringButtons[1].classes.has('tuned'));
+  assert.match(app.stringButtons[1].getAttribute('aria-label'), /\(tuned\)$/);
+  assert.equal(app.stringButtons.filter((b) => b.classes.has('tuned')).length, 1);
+  // Claim (README): a ticked string that drifts out of tune keeps its tick.
+  app.env.tone = STRINGS[1].freq * Math.pow(2, 20 / 1200);
+  app.frames(t, 1000);
+  assert.ok(app.stringButtons[1].classes.has('tuned'));
+});
+
+// Claim (README): vibration only where the browser supports it.
+test('app: without a vibration API the confirmation still flashes and ticks', async () => {
+  const app = await startTuner(await boot());
+  delete navigator.vibrate;
+  app.env.tone = STRINGS[4].freq;
+  app.frames(1000, 2000);
+  assert.ok(app.stringButtons[4].classes.has('tuned'));
+  assert.ok(app.el('readout').classes.has('confirmed'));
+});
+
+// Each in-tune episode confirms once: after the note goes idle (or the
+// target changes by locking), the same string confirms again.
+test('app: the same string confirms again after the note goes idle, or after locking it', async () => {
+  const app = await startTuner(await boot());
+  app.env.tone = STRINGS[1].freq;
+  let t = app.frames(1000, 1500);
+  app.env.tone = null; // the note stops: idle after the hold time
+  t = app.frames(t, 1500);
+  assert.equal(app.el('hint').textContent, 'Play a string');
+  app.env.tone = STRINGS[1].freq;
+  t = app.frames(t, 1500);
+  assert.equal(app.env.vibrations.length, 2, 'confirmed again after idle');
+  app.stringButtons[1].click(); // lock the string just heard
+  t = app.frames(t, 1500);
+  assert.equal(app.env.vibrations.length, 3, 'confirmed again after locking');
+});
+
+test('app: in locked mode the locked string gets the check', async () => {
+  const app = await startTuner(await boot());
+  app.stringButtons[0].click(); // lock low E
+  app.env.tone = STRINGS[0].freq;
+  app.frames(1000, 2000);
+  assert.ok(app.stringButtons[0].classes.has('tuned'));
+});
+
+// Claim (README): checks last for the session and clear on Stop and Start.
+test('app: checks survive a pause and resume, and clear on Stop and on Start', async () => {
+  const app = await startTuner(await boot());
+  app.env.tone = STRINGS[2].freq;
+  app.frames(1000, 2000);
+  assert.ok(app.stringButtons[2].classes.has('tuned'));
+  await app.setVisible(false);
+  await app.setVisible(true);
+  await app.grant();
+  assert.ok(app.running());
+  assert.ok(app.stringButtons[2].classes.has('tuned'), 'kept across pause/resume');
+  app.el('start').click(); // Stop
+  assert.ok(!app.stringButtons[2].classes.has('tuned'), 'cleared on Stop');
+
+  const app2 = await startTuner(await boot());
+  app2.env.tone = STRINGS[3].freq;
+  app2.frames(1000, 2000);
+  app2.el('start').click(); // Stop
+  app2.el('start').click(); // Start again (pending)
+  await settle();
+  assert.ok(!app2.stringButtons[3].classes.has('tuned'), 'cleared on a new Start');
+});
+
+// Claim (README): when the page is hidden the mic, audio and wake lock are
+// released; it resumes when visible again.
+test('app: hidden releases mic, audio and wake lock; visible resumes', async () => {
+  const app = await startTuner(await boot());
+  assert.equal(app.env.wakeLocks.length, 1);
+  await app.setVisible(false);
+  assert.ok(!app.micOpen(), 'mic closed while hidden');
+  assert.ok(app.env.contexts.every((c) => c.closed), 'audio closed while hidden');
+  assert.ok(app.env.wakeLocks.every((l) => l.released), 'wake lock released');
+  assert.equal(app.el('hint').textContent, 'Paused');
+  await app.setVisible(true);
+  assert.equal(app.env.gumCalls.length, 2, 'asked for the mic again');
+  await app.grant();
+  assert.ok(app.running() && app.micOpen());
+  assert.equal(app.env.wakeLocks.filter((l) => !l.released).length, 1, 'wake lock re-acquired');
+});
+
+test('app: hidden -> visible -> hidden while the mic request is pending leaves the mic closed, then resumes', async () => {
+  const app = await startTuner(await boot());
+  await app.setVisible(false);
+  await app.setVisible(true); // resume starts: getUserMedia pending
+  await app.setVisible(false); // hidden again before it resolves
+  await app.grant(); // the late stream arrives while hidden
+  assert.ok(!app.micOpen(), 'the late stream was closed');
+  assert.ok(app.env.contexts.every((c) => c.closed));
+  await app.setVisible(true);
+  await app.grant();
+  assert.ok(app.running() && app.micOpen(), 'resumed once visible');
+  assert.equal(app.env.streams.filter((s) => !s.stopped).length, 1, 'exactly one open stream');
+});
+
+test('app: visible -> hidden -> visible while a stale request is still pending still resumes', async () => {
+  const app = await startTuner(await boot());
+  await app.setVisible(false);
+  await app.setVisible(true); // request A pending
+  await app.setVisible(false);
+  await app.setVisible(true); // A still pending: no second request yet
+  assert.equal(app.env.gumCalls.length, 2, 'no second request while A is pending');
+  await app.grant(); // A resolves stale, is closed, and a fresh resume starts
+  assert.equal(app.env.gumCalls.length, 3, 'a fresh request after the stale one');
+  await app.grant();
+  assert.ok(app.running() && app.micOpen());
+  assert.equal(app.env.streams.filter((s) => !s.stopped).length, 1);
+});
+
+test('app: Stop during a pending resume leaves everything closed', async () => {
+  const app = await startTuner(await boot());
+  await app.setVisible(false);
+  await app.setVisible(true); // resume pending
+  app.el('start').click(); // Stop
+  await app.grant();
+  assert.ok(!app.micOpen() && !app.running());
+  assert.ok(app.env.contexts.every((c) => c.closed));
+});
+
+test('app: a failed resume (permission revoked) falls back to stopped with Start enabled', async () => {
+  const app = await startTuner(await boot());
+  await app.setVisible(false);
+  await app.setVisible(true);
+  await app.deny('NotAllowedError');
+  assert.ok(!app.running() && !app.el('start').disabled && !app.micOpen());
+  assert.ok(app.env.contexts.every((c) => c.closed));
+  assert.match(app.el('message').textContent, /Microphone access is blocked/);
+  // Becoming visible again does not retry by itself.
+  await app.setVisible(false);
+  await app.setVisible(true);
+  assert.equal(app.env.gumCalls.length, 2);
+});
+
+test('app: a resume whose audio will not run without a tap falls back to "Tap Start to resume."', async () => {
+  const app = await boot({ ctxRuns: false });
+  // The first start: the tap lets the context run in a browser; here the
+  // fake never runs, so the user's Start also falls back cleanly.
+  app.el('start').click();
+  await settle();
+  await app.grant();
+  await new Promise((r) => setTimeout(r, 1600));
+  await settle();
+  assert.ok(!app.running() && !app.micOpen() && !app.el('start').disabled);
+  assert.ok(app.env.contexts.every((c) => c.closed));
+});

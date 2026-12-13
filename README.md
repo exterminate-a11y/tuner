@@ -17,12 +17,23 @@ Live at https://exterminate-a11y.github.io/tuner/
    sharp).
 4. By default it picks the nearest string; a sound more than a semitone from
    every string is not shown as a reading. That covers 50/60 Hz mains hum
-   itself, but hum overtones that fall near a string may still show. Tap a string button to lock onto
-   that string (useful when a string is far off); tap it again or tap **Auto**
-   to unlock.
+   itself, but hum overtones that fall near a string may still show. Tap a
+   string button to lock onto that string (useful when a string is far off);
+   tap it again or tap **Auto** to unlock.
+5. Hold a string in tune (within ±3 cents) for about half a second: the
+   readout flashes once and the phone gives one short vibration (where the
+   browser supports vibration). It does this once per time the string comes
+   into tune; it can do so again after the string moves more than 5 cents
+   away, another string is played, or the note dies away.
+6. That string's button then shows a ✓. The ticks last until you tap Stop or
+   Start again. A ticked string that later drifts out of tune keeps its tick.
 
-While running, the tuner asks the browser to keep the screen on. After the
-first visit the app also works offline.
+While running, the tuner asks the browser to keep the screen on. If you switch
+away from the app (or the screen turns off), it releases the microphone and
+the screen lock, and picks up again when you come back. If it cannot (for
+example, the microphone permission was removed), it stops, says why, and
+Start works again. Ticks are kept across such a pause. After the first visit the app also
+works offline.
 
 ## How it works
 

@@ -39,6 +39,7 @@ body {
 /* Readout */
 
 .readout {
+  border-radius: 16px;
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
@@ -147,6 +148,20 @@ body {
   visibility: hidden;
 }
 
+/* one pulse when a string has been held in tune */
+.readout.confirmed {
+  animation: confirm-pulse 0.4s ease-out;
+}
+
+@keyframes confirm-pulse {
+  from {
+    background-color: rgba(76, 217, 100, 0.28);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
 .message {
   margin: 0;
   max-width: 32rem;
@@ -196,7 +211,19 @@ button[aria-pressed='true'] {
 }
 
 .string {
+  position: relative;
   line-height: 1.1;
+}
+
+/* confirmed in tune this session */
+.string.tuned::after {
+  content: '✓';
+  position: absolute;
+  top: 2px;
+  right: 5px;
+  font-size: 0.75em;
+  font-weight: 700;
+  color: var(--green);
 }
 
 .string .num {

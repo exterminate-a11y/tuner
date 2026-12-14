@@ -169,15 +169,32 @@ test('app: a resume whose audio will not run says "Audio could not start. Tap St
 
 // Claim (README): any other failure to resume (no microphone, microphone
 // busy, the audio refusing to resume) shows only "Tap Start to resume.".
-for (const name of ['NotFoundError', 'NotReadableError', 'AbortError', 'OverconstrainedError']) {
-  test(`app: a resume failing with ${name} says only "Tap Start to resume."`, async () => {
-    const app = await startTuner(await boot());
-    await app.setVisible(false);
-    await app.setVisible(true);
-    await app.deny(name);
-    assert.ok(!app.running() && !app.micOpen() && !app.el('start').disabled);
-    assert.equal(app.el('message').textContent, 'Tap Start to resume.');
+// Every error name micErrorText handles (read from app.js) except
+// NotAllowedError, plus names it does not handle and a missing name.
+{
+  const source = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+  const start = source.indexOf('function micErrorText');
+  const fn = source.slice(start, source.indexOf('\n}\n', start));
+  const handled = [...fn.matchAll(/case '(\w+)':/g)].map((m) => m[1]);
+  const names = [...handled.filter((n) => n !== 'NotAllowedError'), 'SecurityError', 'TypeError', 'WeirdInternalError', undefined];
+  test('app: the resume error list comes from micErrorText and covers its handled names', () => {
+    assert.ok(handled.length >= 6, `handled names: ${handled}`);
+    for (const n of ['NotFoundError', 'NotReadableError', 'AbortError', 'OverconstrainedError', 'SecurityError']) assert.ok(names.includes(n), n);
+    assert.ok(!names.includes('NotAllowedError'));
   });
+  for (const name of [...new Set(names)]) {
+    test(`app: a resume failing with ${name ?? '(no name)'} says only "Tap Start to resume."`, async () => {
+      const app = await startTuner(await boot());
+      await app.setVisible(false);
+      await app.setVisible(true);
+      const err = new Error('resume failed');
+      err.name = name;
+      app.pending().reject(err);
+      await settle();
+      assert.ok(!app.running() && !app.micOpen() && !app.el('start').disabled);
+      assert.equal(app.el('message').textContent, 'Tap Start to resume.');
+    });
+  }
 }
 test('app: a resume whose AudioContext.resume() rejects says only "Tap Start to resume."', async () => {
   const app = await startTuner(await boot());
@@ -442,10 +459,11 @@ for (const [away, again] of [
   });
 }
 
-// Claim (README): a string played straight after another one is confirmed
-// about a second after it is shown (1.0 to 1.1 s), every ordered pair of
-// strings at 15, 30 and 60 frames a second.
-test('app: a string played straight after a ticked one confirms 1.0 to 1.1 s after it is shown, every pair', async () => {
+// Claim (README): a string played straight after another one has stopped
+// (here the old tone ends the frame the new one starts: a clean switch, no
+// overlap) is confirmed about a second after it is shown (1.0 to 1.1 s),
+// every ordered pair of strings at 15, 30 and 60 frames a second.
+test('app: a string played after a ticked one has stopped confirms 1.0 to 1.1 s after it is shown, every pair', async () => {
   let cases = 0;
   for (const fps of [15, 30, 60]) {
     for (let a = 0; a < STRINGS.length; a++) {

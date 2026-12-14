@@ -1,7 +1,7 @@
 {
-  "cache": "tuner-v11",
+  "cache": "tuner-v18",
   "hashes": {
-    "app.js": "b8932f463da72ad4f7954c795943e7dfcace693933540690c6f70a93ed5843d2",
+    "app.js": "a63e238d9519b18b1d984cf215b2297f775bf7235a9ab69d9f9b7a762dd856d9",
     "config.js": "c08d9af680cf652af3cee9b7ad480fda4603aff91954957af825348b87ba7dd7",
     "icons/icon-192.png": "b0cf331e31c68ced8243c317cfcd5e83594d4a2a6229070a7f0c2d9befc56824",
     "icons/icon-512.png": "fb03549ace3949fe34f8551dd3195195ef0a24300722f268de559af709092bd7",

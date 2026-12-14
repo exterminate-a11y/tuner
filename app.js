@@ -44,6 +44,7 @@ let confirmIndex = null; // string the confirmation is following
 let otherSince = -1; // auto mode: since when another string has been shown, or -1
 let wakeLock = null;
 let wakeLockPending = false;
+let wakeLockToken = 0; // bumped by every release: a request that finds it changed is stale
 
 // ---------------------------------------------------------------------------
 // String buttons
@@ -284,7 +285,9 @@ function windowSize(sampleRate) {
   return size;
 }
 
+// The message for a failed Start. Never shows an error's name or text.
 function micErrorText(err) {
+  if (err === AUDIO_NOT_RUNNING) return 'Audio could not start. Tap Start to try again.';
   switch (err && err.name) {
     case 'NotAllowedError':
     case 'SecurityError':
@@ -296,7 +299,7 @@ function micErrorText(err) {
     case 'AbortError':
       return 'The microphone is busy or unavailable. Close other apps using it and try again.';
     default:
-      return `Could not start the microphone (${(err && err.name) || 'unknown error'}).`;
+      return 'Could not start the microphone. Tap Start to try again.';
   }
 }
 
@@ -305,6 +308,7 @@ function micErrorText(err) {
 // waiting (Stop, Start again, or the page hidden: see openToken), whether it
 // then succeeded or failed.
 const SUPERSEDED = new Error('superseded');
+const AUDIO_NOT_RUNNING = new Error('audio not running');
 
 async function openAudio() {
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -324,7 +328,7 @@ async function openAudio() {
     if (ctx.state !== 'running') {
       const running = ctx.resume().then(() => true);
       const late = new Promise((resolve) => setTimeout(() => resolve(false), RESUME_TIMEOUT_MS));
-      if (!(await Promise.race([running, late]))) throw new Error('AudioContextNotRunning');
+      if (!(await Promise.race([running, late]))) throw AUDIO_NOT_RUNNING;
       if (!current()) throw SUPERSEDED;
     }
     const analyser = ctx.createAnalyser();
@@ -437,7 +441,11 @@ function pause() {
 function resume() {
   if (!wanted || audio || openings > 0) return;
   showMessage('');
-  run((err) => (err && err.name === 'NotAllowedError' ? micErrorText(err) : 'Tap Start to resume.'));
+  run((err) => {
+    if (err && err.name === 'NotAllowedError') return micErrorText(err);
+    if (err === AUDIO_NOT_RUNNING) return 'Audio could not start. Tap Start to resume.';
+    return 'Tap Start to resume.';
+  });
 }
 
 ui.start.addEventListener('click', () => (wanted ? userStop() : userStart()));
@@ -447,12 +455,19 @@ ui.start.addEventListener('click', () => (wanted ? userStop() : userStart()));
 
 async function requestWakeLock() {
   if (!('wakeLock' in navigator) || wakeLock || wakeLockPending || document.visibilityState !== 'visible') return;
+  const token = wakeLockToken;
   wakeLockPending = true;
   let lock = null;
   try {
     lock = await navigator.wakeLock.request('screen');
   } catch {
     // Refused (e.g. battery saver): the tuner still works, the screen may just dim.
+  }
+  // A request from before the last release (paused, stopped) has no say: it
+  // must not clear a newer request's pending flag or take its place.
+  if (token !== wakeLockToken) {
+    if (lock) lock.release().catch(() => {});
+    return;
   }
   wakeLockPending = false;
   if (!lock) return;
@@ -468,6 +483,8 @@ async function requestWakeLock() {
 }
 
 function releaseWakeLock() {
+  wakeLockToken++;
+  wakeLockPending = false;
   if (wakeLock) wakeLock.release().catch(() => {});
   wakeLock = null;
 }

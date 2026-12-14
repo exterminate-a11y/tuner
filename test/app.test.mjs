@@ -459,33 +459,47 @@ for (const [away, again] of [
   });
 }
 
-// Claim (README): a string played straight after another one has stopped
-// (here the old tone ends the frame the new one starts: a clean switch, no
-// overlap) is confirmed about a second after it is shown (1.0 to 1.1 s),
-// every ordered pair of strings at 15, 30 and 60 frames a second.
-test('app: a string played after a ticked one has stopped confirms 1.0 to 1.1 s after it is shown, every pair', async () => {
-  let cases = 0;
-  for (const fps of [15, 30, 60]) {
-    for (let a = 0; a < STRINGS.length; a++) {
-      for (let b = 0; b < STRINGS.length; b++) {
-        if (a === b) continue;
-        const app = await startTuner(await boot());
-        app.env.tone = STRINGS[a].freq;
-        const t = app.frames(0, 1500, fps);
-        assert.equal(app.env.vibrations.length, 1, `${STRINGS[a].name} confirmed`);
-        let shown = null;
-        let confirmed = null;
-        app.onFrame = (time) => {
-          if (shown === null && app.el('stringLabel').textContent.endsWith(STRINGS[b].name)) shown = time;
-          if (confirmed === null && app.env.vibrations.length === 2) confirmed = time;
-        };
-        app.env.tone = STRINGS[b].freq;
-        app.frames(t, 2500, fps);
-        const delay = confirmed - shown;
-        assert.ok(shown !== null && confirmed !== null && delay >= 1000 && delay <= 1100, `${STRINGS[a].name}>${STRINGS[b].name} ${fps} fps: ${delay} ms`);
-        cases++;
+// Claim (README): a string played within about half a second of another one
+// stopping is confirmed about a second after it is shown (1.0 to 1.1 s);
+// after a longer pause, half a second after it is shown (0.5 to 0.55 s).
+// The old tone stops, then `gap` ms of silence, then the new string (no
+// overlap). The boundary is HOLD_MS in app.js (the last reading is kept that
+// long): gaps up to 600 ms are under it, 800 ms and more over it; the band
+// between is not asserted. Every ordered pair at 15, 30 and 60 fps.
+const HOLD_MS = Number(/^const HOLD_MS = (\d+);/m.exec(readFileSync(new URL('../app.js', import.meta.url), 'utf8'))[1]);
+const NEAR_GAPS = [0, 300, 600];
+const PAUSE_GAPS = [800, 2000];
+test('app: the switch gaps fall on the stated sides of HOLD_MS', () => {
+  assert.ok(Math.max(...NEAR_GAPS) < HOLD_MS && Math.min(...PAUSE_GAPS) > HOLD_MS, `HOLD_MS ${HOLD_MS}`);
+});
+for (const gap of [...NEAR_GAPS, ...PAUSE_GAPS]) {
+  const [low, high] = gap < HOLD_MS ? [1000, 1100] : [500, 550];
+  test(`app: a string played ${gap} ms after a ticked one stopped confirms ${low / 1000} to ${high / 1000} s after it is shown, every pair`, async () => {
+    let cases = 0;
+    for (const fps of [15, 30, 60]) {
+      for (let a = 0; a < STRINGS.length; a++) {
+        for (let b = 0; b < STRINGS.length; b++) {
+          if (a === b) continue;
+          const app = await startTuner(await boot());
+          app.env.tone = STRINGS[a].freq;
+          let t = app.frames(0, 1500, fps);
+          assert.equal(app.env.vibrations.length, 1, `${STRINGS[a].name} confirmed`);
+          let shown = null;
+          let confirmed = null;
+          app.onFrame = (time) => {
+            if (shown === null && app.el('stringLabel').textContent.endsWith(STRINGS[b].name)) shown = time;
+            if (confirmed === null && app.env.vibrations.length === 2) confirmed = time;
+          };
+          app.env.tone = null;
+          if (gap > 0) t = app.frames(t, gap, fps);
+          app.env.tone = STRINGS[b].freq;
+          app.frames(t, 2500, fps);
+          const delay = confirmed - shown;
+          assert.ok(shown !== null && confirmed !== null && delay >= low && delay <= high, `${STRINGS[a].name}>${STRINGS[b].name} ${fps} fps: ${delay} ms`);
+          cases++;
+        }
       }
     }
-  }
-  assert.equal(cases, 90);
-});
+    assert.equal(cases, 90);
+  });
+}

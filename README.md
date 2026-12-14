@@ -34,9 +34,11 @@ Live at https://exterminate-a11y.github.io/tuner/
    browser supports vibration). It does this once per time the string comes
    into tune; it can do so again after the string moves more than 5 cents
    away, another string is shown for half a second or more, or the note
-   dies away. A string played after another one has stopped (or been
-   muted) counts only once it has been shown for half a second, so it is
-   confirmed about a second after it is shown (1.0 to 1.1 s in the tests).
+   dies away. A string played within about half a second of another one
+   stopping (or being muted) counts only once it has been shown for half a
+   second, so it is confirmed about a second after it is shown (1.0 to
+   1.1 s in the tests); after a longer pause (0.8 s or more in the tests),
+   half a second after it is shown (0.5 to 0.55 s).
 6. That string's button then shows a ✓. The ticks last until you tap Stop or
    Start again. A ticked string that later drifts out of tune keeps its tick.
 
